@@ -98,6 +98,8 @@ jobs:
           git add -u
           test -z "$(git diff --name-only --diff-filter=U)"
           git diff --cached --check 430782491ed93ad180a9660f9578bb962b896768
+          # The Actions identity cannot edit workflows. Leave those to the authenticated repository connector.
+          git restore --source=HEAD --staged --worktree -- .github/workflows/
           git commit -m 'Merge upstream v0.2.26 preserving CodeBuddy and API key authorization'
           git push origin HEAD:refs/heads/merge/upstream-v0.2.26
           git log -1 --format='%H %P %s'
