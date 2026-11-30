@@ -97,7 +97,7 @@ jobs:
           gofmt -w backend/internal/service/api_key_auth_cache_version_test.go
           git add -u
           test -z "$(git diff --name-only --diff-filter=U)"
-          git diff --cached --check
+          git diff --cached --check 430782491ed93ad180a9660f9578bb962b896768
           git commit -m 'Merge upstream v0.2.26 preserving CodeBuddy and API key authorization'
           git push origin HEAD:refs/heads/merge/upstream-v0.2.26
           git log -1 --format='%H %P %s'
