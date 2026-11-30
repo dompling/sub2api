@@ -28,7 +28,7 @@ export default {
   "cancel": "取消",
   "save": "保存",
   "removeConfirm": "移除任务 {name} 及其账号关联？历史记录将保留。",
-  "telegramHint": "统一通知渠道。测试发送使用已保存的配置。",
+  "telegramHint": "每个签到任务每天汇总发送一条消息，重试完成后通知。测试发送使用已保存的配置。",
   "tokenSaved": "已配置，留空保留原 Token",
   "enterToken": "输入 Telegram Bot Token",
   "clearToken": "清除已保存的 Token",
@@ -56,13 +56,15 @@ export default {
     "sending": "发送中",
     "sent": "已发送",
     "queued": "等待执行",
-    "partial": "部分完成"
+    "partial": "部分完成",
+    "skipped": "已跳过"
   },
   "event": {
     "account": {
       "checkin": {
         "success": "签到成功",
-        "failure": "签到失败"
+        "failure": "签到失败",
+        "summary": "签到任务汇总"
       }
     },
     "notification": {
@@ -70,12 +72,17 @@ export default {
     }
   },
   "taskName": "任务名称",
-  "memberCount": "{count} 个账号 · 展开详情",
+  "memberCount": "{count} 个账号",
   "selectedCount": "已选 {count} 个",
   "searchAccounts": "搜索账号名称或 ID",
   "selectAll": "全选当前列表",
   "noAccounts": "没有可选账号",
   "membersHint": "同一账号只能加入一个签到任务。已加入其他任务的账号不会显示。",
   "progress": "已签 {done} / {total} 个账号",
-  "runQueued": "已提交 {count} 个账号的签到请求，请查看执行状态"
+  "runQueued": "已提交 {count} 个账号的签到请求，请查看执行状态",
+  "taskDetails": "签到任务详情",
+  "memberTotal": "账号总数",
+  "failedCount": "失败 / 跳过",
+  "close": "关闭",
+  "summaryHint": "满足任一选中的事件时发送整组汇总，包含成功、已签、失败、跳过及积分。"
 }

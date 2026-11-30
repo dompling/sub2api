@@ -67,6 +67,35 @@ describe('AccountCheckinView group tasks', () => {
   })
   afterEach(() => wrapper?.unmount())
 
+  it('keeps task rows compact and shows account outcomes in a separate details dialog', async () => {
+    api.list.mockResolvedValue({
+      ...page,
+      tasks: [{
+        ...page.tasks[0],
+        account_ids: [9, 8],
+        members: [
+          { account_id: 9, name: 'Account succeeded', status: 'success', credit: 100, detail: '' },
+          { account_id: 8, name: 'Account failed', status: 'auth_required', credit: 0, detail: 'OAuth authorization expired' },
+        ],
+      }],
+    })
+    await mountPage()
+    const taskTable = wrapper.findAll('table')[0]
+    expect(taskTable.findAll('tbody tr')).toHaveLength(1)
+    expect(taskTable.text()).not.toContain('Account succeeded')
+    expect(taskTable.text()).not.toContain('Account failed')
+    await button('memberCount').trigger('click')
+    expect(taskTable.findAll('tbody tr')).toHaveLength(1)
+    expect(taskTable.text()).not.toContain('Account failed')
+    const rows = wrapper.findAll('section table tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('Account failed')
+    expect(rows[0].text()).toContain('OAuth authorization expired')
+    expect(rows[1].text()).toContain('Account succeeded')
+    await button('close').trigger('click')
+    expect(wrapper.findAll('section table')).toHaveLength(0)
+  })
+
   it('selects multiple available accounts and saves one task', async () => {
     await mountPage()
     await button('add').trigger('click')

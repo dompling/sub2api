@@ -9,7 +9,7 @@
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-secondary" :disabled="loading" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />{{ t('admin.accountCheckin.refresh') }}</button>
           <button class="btn btn-secondary" @click="openNotifications"><Icon name="bell" size="sm" />{{ t('admin.accountCheckin.notificationSettings') }}</button>
-          <button class="btn btn-primary"  :disabled="loading || page.providers.length === 0" @click="openTask()"><Icon name="plus" size="sm" />{{ t('admin.accountCheckin.add') }}</button>
+          <button class="btn btn-primary" :disabled="loading || page.providers.length === 0" @click="openTask()"><Icon name="plus" size="sm" />{{ t('admin.accountCheckin.add') }}</button>
         </div>
       </div>
 
@@ -29,32 +29,30 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-              <tr v-for="task in page.tasks" :key="task.id">
-                <td class="px-4 py-4">
-                  <div class="font-medium text-gray-900 dark:text-white">{{ task.name }}</div>
-                  <details class="mt-1 text-xs text-gray-500 dark:text-dark-400">
-                    <summary class="cursor-pointer">{{ t('admin.accountCheckin.memberCount', { count: task.members.length }) }}</summary>
-                    <div class="mt-2 max-h-48 space-y-2 overflow-auto">
-                      <div v-for="member in task.members" :key="member.account_id" class="flex max-w-72 flex-wrap items-center gap-2">
-                        <span class="max-w-40 truncate" :title="member.name">{{ member.name }}</span>
-                        <span :class="statusClass(member.status)" :title="member.detail">{{ statusLabel(member.status) }}</span>
-                        <span v-if="member.credit">+{{ member.credit }}</span>
-                      </div>
-                    </div>
-                  </details>
+              <tr v-for="task in page.tasks" :key="task.id" class="align-middle transition-colors hover:bg-gray-50/60 dark:hover:bg-dark-800/40">
+                <td class="px-4 py-3">
+                  <div class="max-w-56 truncate font-medium text-gray-900 dark:text-white" :title="task.name">{{ task.name }}</div>
+                  <button type="button" class="mt-1 inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20" @click="detailTaskId = task.id">
+                    <Icon name="eye" size="xs" />{{ t('admin.accountCheckin.memberCount', { count: task.members.length }) }}
+                  </button>
                 </td>
-                <td class="px-4 py-4">{{ providerLabel(task.provider) }}</td>
-                <td class="px-4 py-4">
+                <td class="px-4 py-3">{{ providerLabel(task.provider) }}</td>
+                <td class="px-4 py-3">
                   <span>{{ task.schedule_time }}</span>
                   <span class="ml-1 text-xs text-gray-500">{{ providerTimezone(task.provider) }}</span>
                   <div class="mt-1 text-xs text-gray-500">{{ t(task.enabled ? 'admin.accountCheckin.enabled' : 'admin.accountCheckin.disabled') }}</div>
                 </td>
-                <td class="px-4 py-4">
+                <td class="px-4 py-3">
                   <span :class="statusClass(groupStatus(task))">{{ statusLabel(groupStatus(task)) }}</span>
-                  <div class="mt-1 text-xs text-gray-500">{{ t('admin.accountCheckin.progress', { done: completedCount(task), total: task.members.length }) }}</div>
+                  <div class="mt-1 flex items-center gap-2">
+                    <div class="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700" role="progressbar" :aria-label="t('admin.accountCheckin.status')" :aria-valuenow="completedCount(task)" :aria-valuemin="0" :aria-valuemax="task.members.length || 1">
+                      <div class="h-full rounded-full bg-emerald-500 transition-all" :style="{ width: task.members.length ? (100 * completedCount(task) / task.members.length) + '%' : '0%' }" />
+                    </div>
+                    <span class="text-xs tabular-nums text-gray-500 dark:text-dark-400">{{ completedCount(task) }}/{{ task.members.length }}</span>
+                  </div>
                 </td>
-                <td class="px-4 py-4 tabular-nums">{{ taskCredit(task) }}</td>
-                <td class="px-4 py-4">
+                <td class="px-4 py-3 font-medium tabular-nums text-gray-900 dark:text-white">{{ formatCredit(taskCredit(task)) }}</td>
+                <td class="px-4 py-3">
                   <div class="flex gap-2">
                     <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id) || !canRun(task)" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
                     <button class="btn btn-secondary btn-sm" @click="openTask(task)">{{ t('admin.accountCheckin.edit') }}</button>
@@ -98,6 +96,48 @@
         </div>
       </div>
     </div>
+
+    <BaseDialog :show="detailTask !== null" :title="t('admin.accountCheckin.taskDetails')" width="wide" @close="detailTaskId = null">
+      <div v-if="detailTask" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="break-words text-base font-semibold text-gray-900 dark:text-white">{{ detailTask.name }}</h3>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ providerLabel(detailTask.provider) }} · {{ detailTask.schedule_time }} {{ providerTimezone(detailTask.provider) }}</p>
+          </div>
+          <span :class="statusClass(groupStatus(detailTask))">{{ statusLabel(groupStatus(detailTask)) }}</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div v-for="stat in memberStats(detailTask)" :key="stat.label" class="rounded-lg border border-gray-200 px-3 py-2.5 dark:border-dark-700">
+            <div class="text-xs text-gray-500 dark:text-dark-400">{{ stat.label }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ stat.value }}</div>
+          </div>
+        </div>
+        <div class="max-h-[52vh] overflow-auto rounded-lg border border-gray-200 dark:border-dark-700">
+          <table class="w-full text-left text-sm">
+            <thead class="sticky top-0 bg-gray-50 text-xs text-gray-500 dark:bg-dark-800 dark:text-dark-400">
+              <tr>
+                <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.account') }}</th>
+                <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.status') }}</th>
+                <th class="px-3 py-2.5 text-right font-medium">{{ t('admin.accountCheckin.credit') }}</th>
+                <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.detail') }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+              <tr v-for="member in sortedMembers(detailTask)" :key="member.account_id" class="hover:bg-gray-50/60 dark:hover:bg-dark-800/40">
+                <td class="max-w-40 break-words px-3 py-2.5 font-medium text-gray-900 dark:text-white">{{ member.name }}</td>
+                <td class="whitespace-nowrap px-3 py-2.5"><span :class="statusClass(member.status)">{{ statusLabel(member.status) }}</span></td>
+                <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{{ member.credit > 0 ? '+' + formatCredit(member.credit) : '—' }}</td>
+                <td class="min-w-28 max-w-72 break-words px-3 py-2.5 text-xs text-gray-500 dark:text-dark-400">{{ member.detail || '—' }}</td>
+              </tr>
+              <tr v-if="detailTask.members.length === 0"><td colspan="4" class="py-6 text-center text-gray-500">{{ t('admin.accountCheckin.noAccounts') }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn btn-secondary" @click="detailTaskId = null">{{ t('admin.accountCheckin.close') }}</button>
+      </template>
+    </BaseDialog>
 
     <BaseDialog :show="showTask" :title="t(editing ? 'admin.accountCheckin.edit' : 'admin.accountCheckin.add')" width="normal" @close="showTask = false">
       <form class="space-y-4" @submit.prevent="saveTask">
@@ -163,7 +203,7 @@
           <div class="flex items-center justify-between">
             <div>
               <h3 class="font-semibold text-gray-900 dark:text-white">Telegram</h3>
-              <p class="mt-1 text-xs text-gray-500">{{ t('admin.accountCheckin.telegramHint') }}</p>
+              <p class="mt-1 max-w-lg text-xs text-gray-500">{{ t('admin.accountCheckin.telegramHint') }}</p>
             </div>
             <label class="flex items-center gap-2 text-sm"><input v-model="notificationForm.telegram_enabled" type="checkbox" class="rounded" />{{ t('admin.accountCheckin.enabled') }}</label>
           </div>
@@ -178,6 +218,7 @@
           </label>
           <div class="space-y-2">
             <h4 class="text-sm font-medium">{{ t('admin.accountCheckin.events') }}</h4>
+            <p class="text-xs text-gray-500">{{ t('admin.accountCheckin.summaryHint') }}</p>
             <label class="flex items-center gap-2 text-sm"><input v-model="notificationForm.checkin_success" type="checkbox" class="rounded" />{{ t('admin.accountCheckin.successNotice') }}</label>
             <label class="flex items-center gap-2 text-sm"><input v-model="notificationForm.checkin_failure" type="checkbox" class="rounded" />{{ t('admin.accountCheckin.failureNotice') }}</label>
           </div>
@@ -226,6 +267,8 @@ const showTask = ref(false)
 const editing = ref(false)
 const accountSearch = ref('')
 const deleting = ref<CheckinTaskView | null>(null)
+const detailTaskId = ref<number | null>(null)
+const detailTask = computed(() => page.value.tasks.find(task => task.id === detailTaskId.value) ?? null)
 const form = reactive<CheckinTask>({ id: 0, name: '', account_ids: [], provider: '', enabled: false, schedule_time: '08:00' })
 const columns = ['taskName', 'provider', 'schedule', 'status', 'credit', 'actions']
 const stats = computed(() => [
@@ -255,17 +298,34 @@ function toggleVisible() {
     : [...new Set([...form.account_ids, ...visible])]
 }
 function completedCount(task: CheckinTaskView) {
-  return task.members.filter(m => ['success', 'already'].includes(m.status)).length
+  return task.members.filter(m => completedStatuses.includes(m.status)).length
 }
 function taskCredit(task: CheckinTaskView) {
   return task.members.reduce((n, member) => n + (member.credit || 0), 0)
+}
+const completedStatuses = ['success', 'already']
+const failureStatuses = ['failed', 'auth_required', 'not_eligible', 'event_ended', 'skipped']
+const formatCredit = (credit: number) => credit.toLocaleString(undefined, { maximumFractionDigits: 2 })
+function memberStats(task: CheckinTaskView) {
+  const done = completedCount(task)
+  const failed = task.members.filter(m => failureStatuses.includes(m.status)).length
+  return [
+    { label: t('admin.accountCheckin.memberTotal'), value: task.members.length },
+    { label: t('admin.accountCheckin.todaySuccess'), value: done },
+    { label: t('admin.accountCheckin.failedCount'), value: failed },
+    { label: t('admin.accountCheckin.todayCredit'), value: formatCredit(taskCredit(task)) },
+  ]
+}
+function sortedMembers(task: CheckinTaskView) {
+  const priority = (status: string) => failureStatuses.includes(status) ? 0 : completedStatuses.includes(status) ? 2 : 1
+  return [...task.members].sort((a, b) => priority(a.status) - priority(b.status) || a.account_id - b.account_id)
 }
 function groupStatus(task: CheckinTaskView) {
   if (task.members.some(m => ['queued', 'running'].includes(m.status))) return 'running'
   if (task.members.length && completedCount(task) === task.members.length) return 'success'
   if (task.members.some(m => m.status === 'retry')) return 'retry'
   if (completedCount(task) > 0) return 'partial'
-  if (task.members.some(m => ['failed', 'auth_required', 'not_eligible', 'event_ended'].includes(m.status))) return 'failed'
+  if (task.members.some(m => failureStatuses.includes(m.status))) return 'failed'
   return 'pending'
 }
 function canRun(task: CheckinTaskView) {
@@ -280,7 +340,8 @@ function statusLabel(status: string) {
 function statusClass(status: string) {
   if (['success', 'already', 'sent'].includes(status)) return 'badge badge-success'
   if (['retry', 'running', 'sending', 'pending', 'queued', 'partial'].includes(status)) return 'badge badge-warning'
-  if (['failed', 'not_eligible', 'auth_required'].includes(status)) return 'badge badge-danger'
+  if (status === 'skipped') return 'badge badge-gray'
+  if (failureStatuses.includes(status)) return 'badge badge-danger'
   return 'badge badge-gray'
 }
 function fail(error: unknown) {

@@ -83,7 +83,7 @@ func TestAccountCheckinGroupEditMembers(t *testing.T) {
 func TestAccountCheckinGroupList(t *testing.T) {
 	s, mock := checkinGroupService(t)
 	mock.ExpectQuery("SELECT id,name,provider,enabled,schedule_time FROM account_checkin_task_groups").WithArgs("workbuddy").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "provider", "enabled", "schedule_time"}).AddRow(42, "Daily", "workbuddy", true, "08:00"))
-	mock.ExpectQuery("SELECT g.id,m.account_id,a.name,").WithArgs("workbuddy", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"group", "account_id", "name", "status", "credit", "detail"}).AddRow(42, 7, "first", "success", 10, "").AddRow(42, 8, "second", "pending", 0, ""))
+	mock.ExpectQuery("SELECT g.id,m.account_id,a.name,").WithArgs("workbuddy", sqlmock.AnyArg(), StatusActive, PlatformCodeBuddy).WillReturnRows(sqlmock.NewRows([]string{"group", "account_id", "name", "status", "credit", "detail"}).AddRow(42, 7, "first", "success", 10, "").AddRow(42, 8, "second", "pending", 0, ""))
 	page, err := s.List(context.Background())
 	require.NoError(t, err)
 	require.Len(t, page.Tasks, 1)

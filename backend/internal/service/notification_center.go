@@ -19,6 +19,7 @@ import (
 const (
 	NotificationCheckinSuccess = "account.checkin.success"
 	NotificationCheckinFailure = "account.checkin.failure"
+	NotificationCheckinSummary = "account.checkin.summary"
 	notificationTest           = "notification.test"
 )
 
@@ -58,10 +59,12 @@ type NotificationDelivery struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 type NotificationEvent struct {
-	Key     string
-	Type    string
-	Title   string
-	Message string
+	Key            string
+	Type           string
+	Title          string
+	Message        string
+	CheckinSuccess bool
+	CheckinFailure bool
 }
 type notificationExec interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -128,7 +131,7 @@ func (s *NotificationCenter) UpdateSettings(ctx context.Context, v NotificationS
 // enqueue records the notification in the same transaction as the source event.
 // It never calls a remote notification provider on a check-in or request path.
 func (s *NotificationCenter) enqueue(ctx context.Context, q notificationExec, event NotificationEvent) error {
-	_, err := q.ExecContext(ctx, "INSERT INTO notification_center_deliveries(event_key,event_type,channel,title,message,status,settings_revision) SELECT NULLIF($1,''),$2,'telegram',$3,$4,'pending',revision FROM notification_center_settings WHERE id=1 AND telegram_enabled AND (($2='account.checkin.success' AND checkin_success) OR ($2='account.checkin.failure' AND checkin_failure) OR $2='notification.test') ON CONFLICT (event_key) DO NOTHING", event.Key, event.Type, event.Title, event.Message)
+	_, err := q.ExecContext(ctx, "INSERT INTO notification_center_deliveries(event_key,event_type,channel,title,message,status,settings_revision) SELECT NULLIF($1,''),$2,'telegram',$3,$4,'pending',revision FROM notification_center_settings WHERE id=1 AND telegram_enabled AND (($2='account.checkin.success' AND checkin_success) OR ($2='account.checkin.failure' AND checkin_failure) OR ($2='account.checkin.summary' AND (($5 AND checkin_success) OR ($6 AND checkin_failure))) OR $2='notification.test') ON CONFLICT (event_key) DO NOTHING", event.Key, event.Type, event.Title, event.Message, event.CheckinSuccess, event.CheckinFailure)
 	return err
 }
 

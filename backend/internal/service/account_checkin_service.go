@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -131,13 +130,11 @@ func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {
 			return page, err
 		}
 		rows, err = s.db.QueryContext(ctx, `SELECT g.id,m.account_id,a.name,
-			CASE WHEN a.deleted_at IS NOT NULL THEN 'not_eligible'
-			WHEN r.status IS NULL AND m.manual_requested_day=$2::date THEN 'queued'
-			ELSE COALESCE(r.status,'pending') END,COALESCE(r.credit,0),COALESCE(r.detail,'')
+			`+checkinMemberStatusSQL+`,COALESCE(r.credit,0),COALESCE(r.detail,'')
 			FROM account_checkin_task_members m JOIN account_checkin_task_groups g ON g.id=m.task_id
 			JOIN accounts a ON a.id=m.account_id LEFT JOIN account_checkin_results r
 			ON r.account_id=m.account_id AND r.provider=g.provider AND r.checkin_day=$2::date
-			WHERE g.provider=$1 ORDER BY g.id,m.account_id`, id, time.Now().In(p.Location()).Format("2006-01-02"))
+			WHERE g.provider=$1 ORDER BY g.id,m.account_id`, id, time.Now().In(p.Location()).Format("2006-01-02"), StatusActive, p.Platform())
 		if err != nil {
 			return page, err
 		}
@@ -147,6 +144,9 @@ func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {
 			if err = rows.Scan(&groupID, &member.AccountID, &member.Name, &member.Status, &member.Credit, &member.Detail); err != nil {
 				_ = rows.Close()
 				return page, err
+			}
+			if member.Status == checkinSkipped && member.Detail == "" {
+				member.Detail = "Account unavailable for check-in"
 			}
 			if i, ok := index[groupID]; ok {
 				page.Tasks[i].Members = append(page.Tasks[i].Members, member)
@@ -332,7 +332,6 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 		return errors.New("unsupported check-in provider")
 	}
 	var attempts int
-	var accountName string
 	err := s.db.QueryRowContext(ctx, `INSERT INTO account_checkin_results(account_id,provider,checkin_day,account_name,status,next_attempt_at)
 		SELECT a.id,g.provider,$3::date,a.name,'running',NOW()+INTERVAL '2 minutes'
 		FROM account_checkin_task_members m JOIN account_checkin_task_groups g ON g.id=m.task_id JOIN accounts a ON a.id=m.account_id
@@ -340,7 +339,7 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 		AND (m.manual_requested_day=$3::date OR (g.enabled AND g.schedule_time<=$5 AND a.status=$7 AND a.platform=$8 AND a.parent_account_id IS NULL))
 		ON CONFLICT(account_id,provider,checkin_day) DO UPDATE SET status='running',attempts=account_checkin_results.attempts+1,next_attempt_at=NOW()+INTERVAL '2 minutes',updated_at=NOW()
 		WHERE account_checkin_results.status IN ('retry','running') AND account_checkin_results.next_attempt_at<=NOW()
-		AND account_checkin_results.attempts<$6 RETURNING attempts,account_name`, t.TaskID, t.AccountID, day, t.Provider, clock, checkinMaxAttempts, StatusActive, p.Platform()).Scan(&attempts, &accountName)
+		AND account_checkin_results.attempts<$6 RETURNING attempts`, t.TaskID, t.AccountID, day, t.Provider, clock, checkinMaxAttempts, StatusActive, p.Platform()).Scan(&attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -364,12 +363,7 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 	// Persist even if the browser disconnects after the provider has replied.
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer saveCancel()
-	tx, err := s.db.BeginTx(saveCtx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(saveCtx, "UPDATE account_checkin_results SET status=$5,credit=$6,detail=$7,updated_at=NOW(),next_attempt_at=NOW()+INTERVAL '15 minutes' WHERE account_id=$1 AND provider=$2 AND checkin_day=$3::date AND attempts=$4 AND status='running'", t.AccountID, p.ID(), day, attempts, out.Status, out.Credit, out.Detail)
+	result, err := s.db.ExecContext(saveCtx, "UPDATE account_checkin_results SET status=$5,credit=$6,detail=$7,updated_at=NOW(),next_attempt_at=NOW()+INTERVAL '15 minutes' WHERE account_id=$1 AND provider=$2 AND checkin_day=$3::date AND attempts=$4 AND status='running'", t.AccountID, p.ID(), day, attempts, out.Status, out.Credit, out.Detail)
 	if err != nil {
 		return err
 	}
@@ -380,24 +374,7 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 	if n != 1 {
 		return errors.New("check-in attempt no longer owns its lease")
 	}
-	eventType := ""
-	switch out.Status {
-	case CheckinSuccess:
-		eventType = NotificationCheckinSuccess
-	case CheckinFailed, CheckinAuthRequired, CheckinNotEligible:
-		eventType = NotificationCheckinFailure
-	}
-	if s.notifications != nil && eventType != "" {
-		message := fmt.Sprintf("%s · %s\n%s\n%s", p.Label(), day, accountName, out.Detail)
-		if out.Status == CheckinSuccess {
-			message += fmt.Sprintf(" (+%g)", out.Credit)
-		}
-		err = s.notifications.enqueue(saveCtx, tx, NotificationEvent{Key: fmt.Sprintf("checkin:%s:%d:%s", p.ID(), t.AccountID, day), Type: eventType, Title: "Account check-in", Message: message})
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 func (s *AccountCheckinService) Start() {
 	s.startOnce.Do(func() {
@@ -481,6 +458,11 @@ func (s *AccountCheckinService) runDue(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-time.After(2 * time.Second):
+			}
+		}
+		if ctx.Err() == nil && s.notifications != nil {
+			if err := s.publishCheckinSummaries(ctx, p, day, now.Format("15:04")); err != nil {
+				slog.Warn("check-in summary finalization failed", "provider", id)
 			}
 		}
 	}

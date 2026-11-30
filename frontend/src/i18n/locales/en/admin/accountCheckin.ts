@@ -28,7 +28,7 @@ export default {
   "cancel": "Cancel",
   "save": "Save",
   "removeConfirm": "Remove task {name} and its membership? History will be retained.",
-  "telegramHint": "Shared notification channel. Test messages use saved settings.",
+  "telegramHint": "One summary per task per provider day, after all retries finish. Test messages use saved settings.",
   "tokenSaved": "Configured; leave blank to keep existing token",
   "enterToken": "Enter Telegram Bot Token",
   "clearToken": "Clear saved token",
@@ -56,13 +56,15 @@ export default {
     "sending": "Sending",
     "sent": "Sent",
     "queued": "Queued",
-    "partial": "Partially completed"
+    "partial": "Partially completed",
+    "skipped": "Skipped"
   },
   "event": {
     "account": {
       "checkin": {
         "success": "Check-in success",
-        "failure": "Check-in failure"
+        "failure": "Check-in failure",
+        "summary": "Check-in task summary"
       }
     },
     "notification": {
@@ -70,12 +72,17 @@ export default {
     }
   },
   "taskName": "Task name",
-  "memberCount": "{count} accounts · Details",
+  "memberCount": "{count} accounts",
   "selectedCount": "{count} selected",
   "searchAccounts": "Search account name or ID",
   "selectAll": "Select all visible",
   "noAccounts": "No available accounts",
   "membersHint": "An account can belong to only one check-in task. Accounts in other tasks are hidden.",
   "progress": "{done} / {total} checked in",
-  "runQueued": "Queued check-ins for {count} accounts. See execution status."
+  "runQueued": "Queued check-ins for {count} accounts. See execution status.",
+  "taskDetails": "Check-in task details",
+  "memberTotal": "Accounts",
+  "failedCount": "Failed / skipped",
+  "close": "Close",
+  "summaryHint": "A matching event triggers one complete summary, including successes, already checked in, failures, skipped accounts and credits."
 }
