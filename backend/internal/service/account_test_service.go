@@ -725,7 +725,7 @@ func (s *AccountTestService) testCodeBuddyAccountConnection(c *gin.Context, acco
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	// Get proxy URL
 	proxyURL := ""
