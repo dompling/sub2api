@@ -1,0 +1,30 @@
+name: Temporary upstream merge diagnosis
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/temporary-upstream-merge-diagnosis.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fc6827ab6604c6d077e7d455b88be1d619d333f2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect exact three-way merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'Merge diagnosis'
+          git config user.email 'merge-diagnosis@users.noreply.github.com'
+          git fetch --no-tags https://github.com/nianzs/sub2api.git 430782491ed93ad180a9660f9578bb962b896768
+          git -c merge.conflictStyle=diff3 merge --no-commit --no-ff FETCH_HEAD || true
+          git status --short
+          git diff --name-only --diff-filter=U
+          git diff --cc --no-ext-diff
+          git merge --abort || true
