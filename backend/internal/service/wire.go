@@ -243,7 +243,7 @@ func ProvideAccountUsageService(
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
 	kiroTokenProvider *KiroTokenProvider,
-	leonardoTokenProvider *LeonardoTokenProvider,
+	opsService *OpsService,
 ) *AccountUsageService {
 	service := NewAccountUsageService(
 		accountRepo,
@@ -260,7 +260,9 @@ func ProvideAccountUsageService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
-	service.SetLeonardoTokenProvider(leonardoTokenProvider)
+	if opsService != nil {
+		service.opsMonitoring = opsService
+	}
 	return service.SetKiroTokenProvider(kiroTokenProvider)
 }
 
@@ -271,7 +273,6 @@ func ProvideAccountTestService(
 	kiroTokenProvider *KiroTokenProvider,
 	grokTokenProvider *GrokTokenProvider,
 	codeBuddyTokenProvider *CodeBuddyTokenProvider,
-	leonardoTokenProvider *LeonardoTokenProvider,
 	antigravityGatewayService *AntigravityGatewayService,
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
@@ -296,7 +297,6 @@ func ProvideAccountTestService(
 	service.SetOpenAIGatewayService(openAIGatewayService)
 	service.SetSettingService(settingService)
 	service.SetPluginManager(pluginManager)
-	service.SetLeonardoTokenProvider(leonardoTokenProvider)
 	return service
 }
 
@@ -416,29 +416,13 @@ func ProvideKiroTokenProvider(
 }
 
 // ProvideFishImageService 构造 fish.audio 出图服务；对象存储由设置服务动态
-// 决定，与 Leonardo 出图共用同一 resolver。
+// 解析，未配置时同步返回 b64_json 即可。
 func ProvideFishImageService(settings *ImageStorageSettingService) *FishImageService {
 	return NewFishImageService(settings.Resolver())
 }
 
-// ProvideLeonardoImageService 构造 Leonardo 出图服务；对象存储由设置服务动态
-// 解析，未配置时同步返回 b64_json 即可。
-func ProvideLeonardoImageService(settings *ImageStorageSettingService) *LeonardoImageService {
-	return NewLeonardoImageService(settings.Resolver())
-}
-
 func ProvideKiroCooldownStore(redisClient *redis.Client) KiroCooldownStore {
 	return kirocooldown.NewStore(redisClient)
-}
-
-// ProvideLeonardoTokenProvider creates LeonardoTokenProvider with OAuthRefreshAPI
-// injection so the request path shares locks and CAS persistence with the
-// background TokenRefreshService.
-func ProvideLeonardoTokenProvider(
-	accountRepo AccountRepository,
-	refreshAPI *OAuthRefreshAPI,
-) *LeonardoTokenProvider {
-	return NewLeonardoTokenProvider(accountRepo, refreshAPI)
 }
 
 // ProvideGrokTokenProvider creates GrokTokenProvider with OAuthRefreshAPI injection.
@@ -1035,6 +1019,7 @@ func ProvideAdminService(
 	compositeResolver *CompositeRouteResolver,
 	channelCacheInvalidator ChannelCacheInvalidator,
 	codeBuddyTokenProvider *CodeBuddyTokenProvider,
+	userPlatformQuotaRepo UserPlatformQuotaRepository,
 ) AdminService {
 	svc := NewAdminService(
 		cfg,
@@ -1060,6 +1045,7 @@ func ProvideAdminService(
 		compositeRouteRepo,
 		compositeResolver,
 		channelCacheInvalidator,
+		userPlatformQuotaRepo,
 	)
 	svc.SetCodeBuddyTokenProvider(codeBuddyTokenProvider)
 	return svc
@@ -1114,8 +1100,6 @@ var ProviderSet = wire.NewSet(
 	ProvideOAuthRefreshAPI,
 	ProvideGeminiTokenProvider,
 	ProvideKiroTokenProvider,
-	ProvideLeonardoTokenProvider,
-	ProvideLeonardoImageService,
 	ProvideFishImageService,
 	ProvideKiroCooldownStore,
 	NewGeminiMessagesCompatService,
@@ -1137,6 +1121,7 @@ var ProviderSet = wire.NewSet(
 	ProvideFishQuotaSweepService,
 	ProvideAccountTestService,
 	ProvideUpstreamBillingProbeService,
+	ProvideIQCheckService,
 	ProvideOllamaCloudUsageService,
 	ProvideOpenCodeGoUsageService,
 	ProvideSettingService,
@@ -1210,7 +1195,14 @@ var ProviderSet = wire.NewSet(
 	ProvideChannelMonitorV2Aggregator,
 	NewChannelMonitorRequestTemplateService,
 	ProvideUserPlatformQuotaUsageFlusher,
+	NewUsageBillingLaneCombiner,
+	ProvideUsageBillingRepository,
 )
+
+// ProvideUsageBillingRepository 以按用户合并结算的通道作为各服务使用的计费仓储。
+func ProvideUsageBillingRepository(lanes *UsageBillingLaneCombiner) UsageBillingRepository {
+	return lanes
+}
 
 // ProvideUserPlatformQuotaUsageFlusher 创建并启动 UserPlatformQuotaUsageFlusher。
 func ProvideUserPlatformQuotaUsageFlusher(cfg *config.Config, cache BillingCache, quotaRepo UserPlatformQuotaRepository, tw *TimingWheelService) *UserPlatformQuotaUsageFlusher {

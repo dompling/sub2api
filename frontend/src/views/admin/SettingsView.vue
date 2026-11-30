@@ -5348,7 +5348,7 @@
               <div class="border-b border-gray-100 pb-5 dark:border-dark-700 md:col-span-2">
                 <label
                   for="fish-image-max-crop-pixels"
-                  class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                  class="block text-sm font-medium text-gray-700 dark:text-gray-300"
                 >
                   {{ t("admin.settings.gatewayForwarding.fishImageMaxCropPixels") }}
                 </label>
@@ -5371,7 +5371,7 @@
               <div class="border-b border-gray-100 pb-5 dark:border-dark-700 md:col-span-2">
                 <label
                   for="fish-image-max-upscale-factor"
-                  class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                  class="block text-sm font-medium text-gray-700 dark:text-gray-300"
                 >
                   {{ t("admin.settings.gatewayForwarding.fishImageMaxUpscaleFactor") }}
                 </label>
@@ -5872,131 +5872,6 @@
                 <Toggle v-model="form.openai_codex_version_auto_sync_enabled" />
               </div>
 
-              <!-- Codex 292 门票打票 -->
-              <div class="flex items-center justify-between gap-4">
-                <div class="min-w-0">
-                  <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                    {{ t("admin.settings.gatewayForwarding.codexTicketEnabled") }}
-                  </h3>
-                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.gatewayForwarding.codexTicketEnabledDesc") }}
-                  </p>
-                </div>
-                <Toggle
-                  id="codex-ticket-enabled"
-                  v-model="form.openai_codex_ticket_enabled"
-                />
-              </div>
-              <div class="flex items-center justify-between gap-4">
-                <div class="min-w-0">
-                  <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                    {{ t("admin.settings.gatewayForwarding.codexTicketFailClosed") }}
-                  </h3>
-                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.gatewayForwarding.codexTicketFailClosedDesc") }}
-                  </p>
-                </div>
-                <Toggle
-                  id="codex-ticket-fail-closed"
-                  v-model="form.openai_codex_ticket_fail_closed"
-                />
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketHarvestProxy") }}
-                </h3>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketHarvestProxyDesc") }}
-                </p>
-                <input
-                  id="codex-ticket-harvest-proxy"
-                  v-model="form.openai_codex_ticket_harvest_proxy_url"
-                  type="text"
-                  class="input mt-3 w-full font-mono text-sm"
-                  :placeholder="t('admin.settings.gatewayForwarding.codexTicketHarvestProxyPlaceholder')"
-                  autocomplete="off"
-                />
-                <p
-                  v-if="form.openai_codex_ticket_harvest_proxy_configured"
-                  class="mt-1.5 text-xs text-gray-500 dark:text-gray-400"
-                >
-                  {{ t("admin.settings.gatewayForwarding.codexTicketHarvestProxyConfigured") }}
-                </p>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketDefaultLength") }}
-                </h3>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketDefaultLengthDesc") }}
-                </p>
-                <input
-                  id="codex-ticket-default-length"
-                  v-model.number="form.openai_codex_ticket_default_length"
-                  type="number"
-                  min="100"
-                  max="512"
-                  class="input mt-3 w-40 font-mono text-sm"
-                />
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketPlanLengths") }}
-                </h3>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.gatewayForwarding.codexTicketPlanLengthsDesc") }}
-                </p>
-                <div class="mt-3 space-y-2">
-                  <div
-                    v-for="(rule, index) in form.openai_codex_ticket_plan_lengths"
-                    :key="index"
-                    data-test="codex-ticket-plan-row"
-                    class="flex items-center gap-2"
-                  >
-                    <Select
-                      :id="index === 0 ? 'codex-ticket-plan-rule-plan' : undefined"
-                      v-model="rule.plan"
-                      :options="codexTicketPlanOptions"
-                      searchable
-                      creatable
-                      creatable-label-mode="raw"
-                      class="w-48 flex-shrink-0"
-                      :placeholder="t('admin.settings.gatewayForwarding.codexTicketPlanRulePlaceholder')"
-                    />
-                    <input
-                      v-model.number="rule.length"
-                      type="number"
-                      min="100"
-                      max="512"
-                      class="input w-28 font-mono text-sm"
-                      :placeholder="t('admin.settings.gatewayForwarding.codexTicketDefaultLength')"
-                    />
-                    <button
-                      type="button"
-                      class="btn-ghost-danger text-xs"
-                      :title="t('admin.settings.gatewayForwarding.codexTicketPlanRuleRemove')"
-                      @click="form.openai_codex_ticket_plan_lengths.splice(index, 1)"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                  <button
-                    id="codex-ticket-plan-rule-add"
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    @click="form.openai_codex_ticket_plan_lengths.push({ plan: '', length: form.openai_codex_ticket_default_length || 292 })"
-                  >
-                    <Icon name="plus" size="xs" />
-                    {{ t("admin.settings.gatewayForwarding.codexTicketPlanRuleAdd") }}
-                  </button>
-                  <p
-                    v-if="form.openai_codex_ticket_plan_lengths.length === 0"
-                    class="text-xs text-gray-500 dark:text-gray-400"
-                  >
-                    {{ t("admin.settings.gatewayForwarding.codexTicketPlanLengthsEmpty") }}
-                  </p>
-                </div>
-              </div>
               <!-- Claude Code 客户端版本号 -->
               <div>
                 <label
@@ -6137,6 +6012,7 @@
                         :options="[
                           { value: 'brave', label: 'Brave Search' },
                           { value: 'tavily', label: 'Tavily' },
+                          { value: 'exa', label: 'Exa' },
                         ]"
                         class="w-36"
                         @click.stop
@@ -8209,8 +8085,8 @@
                           ) || 1
                       "
                       type="number"
-                      step="0.01"
-                      min="0.01"
+                      step="0.000001"
+                      min="0.000001"
                       class="input"
                     />
                     <p class="mt-0.5 text-xs text-gray-400">
@@ -8225,10 +8101,10 @@
                     >
                       {{
                         t("admin.settings.payment.balanceRechargePreview", {
-                          usd: (
+                          usd: formatBalanceRechargeMultiplier(
                             Number(form.payment_balance_recharge_multiplier) ||
-                            1
-                          ).toFixed(2),
+                              1,
+                          ),
                         })
                       }}
                     </p>
@@ -9035,8 +8911,8 @@
           <BackupSettings />
         </div>
 
-        <!-- Save Button -->
-        <div v-show="activeTab !== 'backup'" class="flex justify-end">
+        <!-- Save dock — sticky so long tabs never require scrolling to the end -->
+        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
           <button
             type="submit"
             :disabled="saving || loadFailed"
@@ -9157,7 +9033,6 @@ import type {
   AuthSourceType,
   SystemSettings,
   UpdateSettingsRequest,
-  CodexTicketPlanLengthRule,
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
   OpenAIFastPolicyRule,
@@ -9214,6 +9089,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -9230,7 +9106,6 @@ import {
   type FingerprintSignalType,
   type FingerprintSignalRow,
 } from "./codexFingerprintSignals";
-import { openAIPlanTypeLabel } from "@/utils/planType";
 
 const { t, locale } = useI18n();
 
@@ -9261,16 +9136,6 @@ const oidcTokenAuthMethodOptions = [
   { value: "client_secret_basic", label: "client_secret_basic" },
   { value: "none", label: "none" },
 ];
-// Codex 门票档位规则的 plan 预设：value 即后端做子串匹配的 canonical plan_type，
-// 标签复用 ChatGPT 档位命名；预设外的子串（如 business）通过 Select 的 creatable 输入。
-const codexTicketPlanOptions: SelectOption[] = [
-  "plus",
-  "pro",
-  "prolite",
-  "team",
-  "self_serve_business_prolite",
-  "free",
-].map((value) => ({ value, label: openAIPlanTypeLabel(value) || value }));
 const customMenuVisibilityOptions = computed(() => [
   { value: "user", label: t("admin.settings.customMenu.visibilityUser") },
   { value: "admin", label: t("admin.settings.customMenu.visibilityAdmin") },
@@ -9955,8 +9820,6 @@ type SettingsForm = Omit<
   google_oauth_client_secret: string;
   force_email_on_third_party_signup: boolean;
   openai_low_upstream_rate_priority_enabled: boolean;
-	/** Form always binds a concrete rules array (SystemSettings marks this nullable). */
-	openai_codex_ticket_plan_lengths: CodexTicketPlanLengthRule[];
 	openai_oauth_scheduling_rate_multiplier: number | "" | null;
   openai_advanced_scheduler_enabled: boolean;
   openai_advanced_scheduler_sticky_weighted_enabled: boolean;
@@ -10248,13 +10111,6 @@ const form = reactive<SettingsForm>({
   // 只读展示：自动同步任务写入的官方最新稳定版，不参与提交（提交载荷按字段显式构造）
   openai_codex_client_version_synced: "",
   openai_codex_version_auto_sync_enabled: true,
-	openai_codex_ticket_enabled: false,
-  openai_codex_ticket_fail_closed: true,
-  openai_codex_ticket_harvest_proxy_url: "",
-  openai_codex_ticket_harvest_proxy_configured: false,
-  openai_codex_ticket_default_length: 292,
-  // 档位规则直接在本数组里编辑，提交时规整（trim/小写、丢弃空 plan）后序列化进 payload
-	openai_codex_ticket_plan_lengths: [] as CodexTicketPlanLengthRule[],
 	claude_code_client_version: "",
   // 只读展示：自动同步任务写入的官方最新稳定版，不参与提交（提交载荷按字段显式构造）
   claude_code_client_version_synced: "",
@@ -11942,18 +11798,6 @@ async function saveSettings() {
         form.openai_codex_client_version?.trim() || "",
       openai_codex_version_auto_sync_enabled:
         form.openai_codex_version_auto_sync_enabled,
-      openai_codex_ticket_enabled: form.openai_codex_ticket_enabled,
-      openai_codex_ticket_fail_closed: form.openai_codex_ticket_fail_closed,
-      openai_codex_ticket_harvest_proxy_url:
-        form.openai_codex_ticket_harvest_proxy_url?.trim() || "",
-      openai_codex_ticket_default_length:
-        form.openai_codex_ticket_default_length || 292,
-      openai_codex_ticket_plan_lengths: form.openai_codex_ticket_plan_lengths
-        .map((rule) => ({
-          plan: rule.plan.trim().toLowerCase(),
-          length: rule.length,
-        }))
-        .filter((rule) => rule.plan !== ""),
       claude_code_client_version: form.claude_code_client_version?.trim() || "",
       claude_code_version_auto_sync_enabled:
          form.claude_code_version_auto_sync_enabled,
@@ -13692,6 +13536,14 @@ watch(
 .settings-tab-label {
   @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap leading-none;
 }
+
+/* ============ 系统设置 保存浮标 ============ */
+.settings-save-dock {
+  @apply sticky bottom-3 z-20 ml-auto flex w-fit items-center rounded-full border border-white/80 bg-white/90 p-1.5 backdrop-blur-xl;
+  box-shadow:
+    0 10px 26px rgb(15 23 42 / 0.12),
+    0 1px 0 rgb(255 255 255 / 0.9) inset;
+}
 </style>
 
 <style>
@@ -13714,5 +13566,13 @@ watch(
   box-shadow:
     0 12px 26px rgb(0 0 0 / 0.22),
     0 1px 0 rgb(255 255 255 / 0.08) inset;
+}
+
+.dark .settings-save-dock {
+  border-color: rgb(51 65 85 / 0.65);
+  background: rgb(15 23 42 / 0.86);
+  box-shadow:
+    0 14px 32px rgb(0 0 0 / 0.34),
+    0 1px 0 rgb(255 255 255 / 0.06) inset;
 }
 </style>
