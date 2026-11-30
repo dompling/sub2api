@@ -13,7 +13,9 @@ export interface CheckinAccount {
 }
 
 export interface CheckinTask {
-  account_id: number
+  id: number
+  name: string
+  account_ids: number[]
   provider: string
   enabled: boolean
   schedule_time: string
@@ -25,8 +27,17 @@ export interface CheckinOutcome {
   detail: string
 }
 
-export interface CheckinTaskView extends CheckinTask, CheckinOutcome {
+export interface CheckinTaskMember extends CheckinOutcome {
+  account_id: number
   name: string
+}
+
+export interface CheckinTaskView extends CheckinTask {
+  members: CheckinTaskMember[]
+}
+
+export interface CheckinQueued {
+  queued: number
 }
 
 export interface CheckinPage {
@@ -80,8 +91,8 @@ export const accountCheckinAPI = {
   async remove(id: number) {
     await apiClient.delete(`${tasks}/${id}`)
   },
-  async run(id: number): Promise<CheckinOutcome> {
-    return (await apiClient.post<CheckinOutcome>(`${tasks}/${id}/run`, undefined, { timeout: 60000 })).data
+  async run(id: number): Promise<CheckinQueued> {
+    return (await apiClient.post<CheckinQueued>(`${tasks}/${id}/run`)).data
   },
   async history(): Promise<CheckinRecord[]> {
     return (await apiClient.get<CheckinRecord[]>(`${tasks}/history`)).data

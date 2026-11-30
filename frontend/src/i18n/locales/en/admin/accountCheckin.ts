@@ -22,12 +22,12 @@ export default {
   "attempts": "Attempts",
   "detail": "Detail",
   "noRecords": "No records",
-  "chooseAccount": "Select an existing account",
+  "chooseAccount": "Select existing accounts",
   "auto": "Enable automatic check-in",
   "scheduleHint": "Daily check-in uses the provider timezone, with catch-up after restart. Only configure accounts you are authorized to use.",
   "cancel": "Cancel",
   "save": "Save",
-  "removeConfirm": "Remove the check-in task for {name}? History will be retained.",
+  "removeConfirm": "Remove task {name} and its membership? History will be retained.",
   "telegramHint": "Shared notification channel. Test messages use saved settings.",
   "tokenSaved": "Configured; leave blank to keep existing token",
   "enterToken": "Enter Telegram Bot Token",
@@ -37,7 +37,7 @@ export default {
   "failureNotice": "Check-in failure or authorization issue",
   "testNotification": "Send test notification",
   "deliveryHistory": "Delivery history",
-  "taskCount": "Check-in accounts",
+  "taskCount": "Check-in tasks",
   "todaySuccess": "Checked in today",
   "todayCredit": "Credits earned today",
   "error": "Operation failed",
@@ -54,7 +54,9 @@ export default {
     "running": "Running",
     "pending": "Pending",
     "sending": "Sending",
-    "sent": "Sent"
+    "sent": "Sent",
+    "queued": "Queued",
+    "partial": "Partially completed"
   },
   "event": {
     "account": {
@@ -66,5 +68,14 @@ export default {
     "notification": {
       "test": "Test notification"
     }
-  }
+  },
+  "taskName": "Task name",
+  "memberCount": "{count} accounts · Details",
+  "selectedCount": "{count} selected",
+  "searchAccounts": "Search account name or ID",
+  "selectAll": "Select all visible",
+  "noAccounts": "No available accounts",
+  "membersHint": "An account can belong to only one check-in task. Accounts in other tasks are hidden.",
+  "progress": "{done} / {total} checked in",
+  "runQueued": "Queued check-ins for {count} accounts. See execution status."
 }

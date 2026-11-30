@@ -26,20 +26,21 @@ func (h *AccountCheckinHandler) List(c *gin.Context) {
 }
 func (h *AccountCheckinHandler) Save(c *gin.Context) {
 	var v service.CheckinTask
-	if c.ShouldBindJSON(&v) != nil || v.AccountID <= 0 {
+	if c.ShouldBindJSON(&v) != nil || len(v.AccountIDs) == 0 {
 		response.BadRequest(c, "Invalid check-in task")
 		return
 	}
-	if err := h.checkins.Save(c.Request.Context(), v); err != nil {
+	saved, err := h.checkins.Save(c.Request.Context(), v)
+	if err != nil {
 		response.BadRequest(c, "Unable to save task; check provider, account and time")
 		return
 	}
-	response.Success(c, v)
+	response.Success(c, saved)
 }
 func (h *AccountCheckinHandler) Delete(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid account ID")
+		response.BadRequest(c, "Invalid task ID")
 		return
 	}
 	if err = h.checkins.Delete(c.Request.Context(), id); err != nil {
@@ -51,7 +52,7 @@ func (h *AccountCheckinHandler) Delete(c *gin.Context) {
 func (h *AccountCheckinHandler) Run(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid account ID")
+		response.BadRequest(c, "Invalid task ID")
 		return
 	}
 	v, err := h.checkins.RunManual(c.Request.Context(), id)
