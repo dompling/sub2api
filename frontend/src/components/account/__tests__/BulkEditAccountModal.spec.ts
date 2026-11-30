@@ -4,7 +4,6 @@ import { nextTick } from 'vue'
 import BulkEditAccountModal from '../BulkEditAccountModal.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
-import { DEFAULT_EXCEL_BPS_MODELS } from '@/constants/account'
 
 const { showError, showSuccess, translate } = vi.hoisted(() => ({
   showError: vi.fn(),
@@ -274,10 +273,10 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('OpenAI 账号批量编辑可开启自动透传', async () => {
+  it.each(['oauth', 'apikey'])('OpenAI %s 仅开启自动透传时保留原有模型筛选设置', async (type) => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
-      selectedTypes: ['oauth']
+      selectedTypes: [type]
     })
 
     await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
@@ -448,7 +447,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI 支持类型展示长上下文设置，混合平台隐藏全部新增设置', () => {
-    for (const selectedTypes of [['oauth'], ['setup-token'], ['apikey'], ['bps-oauth'], ['oauth', 'setup-token', 'apikey', 'bps-oauth']]) {
+    for (const selectedTypes of [['oauth'], ['setup-token'], ['apikey'], ['oauth', 'setup-token', 'apikey']]) {
       const wrapper = mountModal({
         selectedPlatforms: ['openai'],
         selectedTypes
@@ -510,24 +509,6 @@ describe('BulkEditAccountModal', () => {
 
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
       extra: { openai_long_context_billing_enabled: false }
-    })
-  })
-
-  it('BPS OAuth 账号可批量设置长上下文计费，透传与 Compact 仍隐藏', async () => {
-    const wrapper = mountModal({
-      selectedPlatforms: ['openai'],
-      selectedTypes: ['bps-oauth']
-    })
-    expect(wrapper.find('#bulk-edit-openai-passthrough-enabled').exists()).toBe(false)
-    expect(wrapper.find('#bulk-edit-openai-compact-mode-enabled').exists()).toBe(false)
-
-    await wrapper.get('#bulk-edit-openai-long-context-billing-enabled').setValue(true)
-    await wrapper.get('[data-testid="bulk-edit-openai-long-context-billing-toggle"]').trigger('click')
-    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith([1, 2], {
-      extra: { openai_long_context_billing_enabled: true }
     })
   })
 
@@ -717,66 +698,6 @@ describe('BulkEditAccountModal', () => {
     expect((wrapper.get('#bulk-edit-openai-endpoint-capabilities-enabled').element as HTMLInputElement).checked).toBe(false)
     expect((wrapper.get('[data-testid="bulk-edit-openai-endpoint-capability-chat_completions"]').element as HTMLInputElement).checked).toBe(true)
     expect((wrapper.get('[data-testid="bulk-edit-openai-responses-mode-select"]').element as HTMLSelectElement).value).toBe('auto')
-  })
-
-  it('只有所选账号全部为 BPS OAuth 时才提供批量 BPS 设置', async () => {
-    const codex = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
-    expect(codex.find('[data-testid="bulk-edit-excel-bps-section"]').exists()).toBe(false)
-
-    const mixed = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth', 'bps-oauth'] })
-    expect(mixed.find('[data-testid="bulk-edit-excel-bps-section"]').exists()).toBe(false)
-
-    const bps = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['bps-oauth'] })
-    expect(bps.find('[data-testid="bulk-edit-excel-bps-section"]').exists()).toBe(true)
-    await bps.get('[data-testid="bulk-edit-excel-bps-apply"]').setValue(true)
-    // BPS 区块只剩两个开关，没有单独的模型白名单
-    expect(bps.find('[data-testid="bulk-edit-excel-bps-all-models"]').exists()).toBe(false)
-    expect(
-      bps.get('[data-testid="bulk-edit-excel-bps-section"]').findComponent({ name: 'ModelWhitelistSelector' }).exists()
-    ).toBe(false)
-    await bps.get('[data-testid="bulk-edit-excel-bps-cache-creation-as-input"]').setValue(true)
-    await bps.get('#bulk-edit-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    const payload = vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls.at(-1)?.[1] as any
-    expect(payload?.extra).toEqual({
-      openai_excel_bps_ignore_encrypted_content: false,
-      openai_excel_bps_cache_creation_as_input: true
-    })
-  })
-
-  it('全部为 BPS OAuth 时模型候选、填入相关模型和快速添加只含 BPS 模型', async () => {
-    const bps = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['bps-oauth'] })
-    const selector = bps.findComponent(ModelWhitelistSelector)
-    expect(selector.props('availableModels')).toEqual([...DEFAULT_EXCEL_BPS_MODELS])
-
-    await selector.find('div.cursor-pointer').trigger('click')
-    const options = selector.findAll('[data-testid="select-model"] span.truncate').map(option => option.text())
-    expect(options).toEqual([...DEFAULT_EXCEL_BPS_MODELS].sort())
-
-    const fillRelated = selector.findAll('button').find(btn => btn.text() === 'admin.accounts.fillRelatedModels')
-    await fillRelated!.trigger('click')
-    expect(selector.props('modelValue')).toEqual([...DEFAULT_EXCEL_BPS_MODELS])
-
-    const mappingTab = bps.findAll('button').find(btn => btn.text().includes('admin.accounts.modelMapping'))
-    await mappingTab!.trigger('click')
-    const presets = bps.findAll('[data-testid="bulk-edit-preset-mapping"]')
-    expect(presets.map(btn => btn.text())).toEqual(['+ GPT-6 Astra', '+ GPT-5.6 Sol', '+ GPT-5.6 Terra'])
-  })
-
-  it('普通 OpenAI OAuth 批量编辑仍使用原生模型候选与预设', async () => {
-    const codex = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
-    const selector = codex.findComponent(ModelWhitelistSelector)
-    expect(selector.props('availableModels')).toBeUndefined()
-
-    await selector.find('div.cursor-pointer').trigger('click')
-    const options = selector.findAll('[data-testid="select-model"] span.truncate').map(option => option.text())
-    expect(options).toContain('gpt-image-2')
-    expect(options).toContain('codex-auto-review')
-
-    const mappingTab = codex.findAll('button').find(btn => btn.text().includes('admin.accounts.modelMapping'))
-    await mappingTab!.trigger('click')
-    expect(codex.findAll('[data-testid="bulk-edit-preset-mapping"]').map(btn => btn.text())).toContain('+ GPT-4o')
   })
 
   it('筛选全量模式固定展示影子继承说明并按 filters 提交', async () => {
@@ -991,10 +912,10 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('OpenAI 账号批量编辑可关闭自动透传', async () => {
+  it.each(['oauth', 'apikey'])('OpenAI %s 仅关闭自动透传时保留原有模型筛选设置', async (type) => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
-      selectedTypes: ['apikey']
+      selectedTypes: [type]
     })
 
     await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
@@ -1010,7 +931,7 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('开启 OpenAI 自动透传时不再同时提交模型限制', async () => {
+  it('明确关闭模型筛选并开启 OpenAI 自动透传时不再同时提交模型限制', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
@@ -1018,6 +939,7 @@ describe('BulkEditAccountModal', () => {
 
     await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
     await wrapper.get('#bulk-edit-openai-passthrough-toggle').trigger('click')
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
     await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
     await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -1025,10 +947,145 @@ describe('BulkEditAccountModal', () => {
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
       extra: {
-        openai_passthrough: true
+        openai_passthrough: true,
+        openai_passthrough_model_filter: false
       }
     })
     expect(wrapper.text()).toContain('admin.accounts.openai.modelRestrictionDisabledByPassthrough')
+  })
+
+  it('can bulk-enable passthrough model filtering and submit an explicit whitelist', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-openai-passthrough-toggle').trigger('click')
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]').setValue(true)
+    await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    wrapper.findComponent({ name: 'ModelWhitelistSelector' }).vm.$emit('update:modelValue', ['qwen3.8-max'])
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_passthrough: true, openai_passthrough_model_filter: true },
+      credentials: { model_mapping: { 'qwen3.8-max': 'qwen3.8-max' } }
+    })
+  })
+
+  it.each([
+    ['oauth', true],
+    ['oauth', false],
+    ['apikey', true],
+    ['apikey', false]
+  ])('can set model filtering to %s/%s without changing passthrough', async (type, enabled) => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: [type] })
+    const filter = wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]')
+    expect(filter.attributes('disabled')).toBeDefined()
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await filter.setValue(enabled)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_passthrough_model_filter: enabled }
+    })
+  })
+
+  it('can update a whitelist while preserving existing passthrough model filtering', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-openai-passthrough-toggle').trigger('click')
+    await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    wrapper.findComponent(ModelWhitelistSelector).vm.$emit('update:modelValue', ['qwen3.8-max'])
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_passthrough: true },
+      credentials: { model_mapping: { 'qwen3.8-max': 'qwen3.8-max' } }
+    })
+    expect(wrapper.text()).not.toContain('admin.accounts.openai.modelRestrictionDisabledByPassthrough')
+  })
+
+  it('can independently disable model filtering for filtered results', async () => {
+    const wrapper = mountModal({
+      accountIds: [],
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'openai', status: 'active' },
+        previewCount: 12,
+        selectedPlatforms: ['openai'],
+        selectedTypes: ['oauth', 'apikey']
+      }
+    })
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith({
+      filters: { platform: 'openai', status: 'active' },
+      extra: { openai_passthrough_model_filter: false }
+    })
+  })
+
+  it('omits model filtering after its modification checkbox is cleared', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]').setValue(true)
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(false)
+    await wrapper.get('#bulk-edit-status-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { status: 'active' })
+  })
+
+  it('resets model filtering and its modification checkbox when reopened', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]').setValue(true)
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    expect((wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').element as HTMLInputElement).checked).toBe(false)
+    expect((wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('#bulk-edit-status-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { status: 'active' })
+  })
+
+  it('omits model filtering when the target changes to mixed platforms', async () => {
+    const wrapper = mountModal({
+      accountIds: [],
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'openai' },
+        previewCount: 12,
+        selectedPlatforms: ['openai'],
+        selectedTypes: ['apikey']
+      }
+    })
+    await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-openai-passthrough-model-filter"]').setValue(true)
+    await wrapper.setProps({
+      target: {
+        mode: 'filtered',
+        filters: { status: 'active' },
+        previewCount: 20,
+        selectedPlatforms: ['openai', 'anthropic'],
+        selectedTypes: ['apikey']
+      }
+    })
+    expect(wrapper.find('#bulk-edit-openai-passthrough-model-filter-enabled').exists()).toBe(false)
+    await wrapper.get('#bulk-edit-status-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith({
+      filters: { status: 'active' },
+      status: 'active'
+    })
   })
 
   it('filtered-results 模式下应提交 filters 而不是 account_ids', async () => {

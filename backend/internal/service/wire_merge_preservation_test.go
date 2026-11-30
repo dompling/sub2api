@@ -12,32 +12,30 @@ func TestProvideAccountUsageServicePreservesKiroCodeBuddyAndAgentIdentityDepende
 	kiro := &KiroTokenProvider{}
 	codeBuddy := &CodeBuddyQuotaFetcher{}
 	gateway := &OpenAIGatewayService{}
-	leonardo := &LeonardoTokenProvider{}
+	ops := &OpsService{}
 
 	svc := ProvideAccountUsageService(
 		nil, nil, nil, nil, nil, nil, nil, codeBuddy, nil,
-		NewUsageCache(), nil, nil, gateway, kiro, leonardo,
+		NewUsageCache(), nil, nil, gateway, kiro, ops,
 	)
 
 	require.Equal(t, kiro, svc.kiroTokenProvider)
 	require.Same(t, codeBuddy, svc.codebuddyQuotaFetcher)
-	require.Same(t, leonardo, svc.sharedLeonardoTokenProvider)
 	require.Equal(t, gateway, svc.agentIdentityWS)
+	require.Equal(t, ops, svc.opsMonitoring)
 }
 
 func TestProvideAccountTestServicePreservesKiroCodeBuddyAndAgentIdentityDependencies(t *testing.T) {
 	kiro := &KiroTokenProvider{}
 	codeBuddy := &CodeBuddyTokenProvider{}
 	gateway := &OpenAIGatewayService{}
-	leonardo := &LeonardoTokenProvider{}
 
 	svc := ProvideAccountTestService(
-		nil, nil, nil, kiro, nil, codeBuddy, leonardo, nil, nil, nil, nil, gateway, nil, nil,
+		nil, nil, nil, kiro, nil, codeBuddy, nil, nil, nil, nil, gateway, nil, nil,
 	)
 
 	require.Equal(t, kiro, svc.kiroTokenProvider)
 	require.Same(t, codeBuddy, svc.codeBuddyTokenProvider)
-	require.Same(t, leonardo, svc.leonardoTokenProvider)
 	require.Equal(t, gateway, svc.agentIdentityWS)
 }
 
@@ -49,7 +47,7 @@ func TestProvideOpenAIGatewayServicePreservesCodeBuddyTokenProvider(t *testing.T
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, codeBuddy,
 		nil, nil, nil, nil, nil,
 	)
-	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+	t.Cleanup(svc.CloseOpenAIWSPool)
 
 	require.Same(t, codeBuddy, svc.codeBuddyTokenProvider)
 }
@@ -60,7 +58,7 @@ func TestProvideAdminServicePreservesCodeBuddyTokenProvider(t *testing.T) {
 	svc := ProvideAdminService(
 		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, codeBuddy,
+		nil, nil, nil, nil, nil, nil, nil, codeBuddy, nil,
 	)
 	impl, ok := svc.(*adminServiceImpl)
 	require.True(t, ok)

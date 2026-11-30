@@ -7,8 +7,9 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
+  previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true }
 }))
@@ -33,6 +34,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       update: updateAccountMock,
+      previewUpstreamGroup,
       checkMixedChannelRisk: checkMixedChannelRiskMock
     },
     settings: {
@@ -60,8 +62,6 @@ vi.mock('vue-i18n', async () => {
 })
 
 import EditAccountModal from '../EditAccountModal.vue'
-import { OPENAI_EXCEL_OAUTH_CLIENT_ID } from '@/composables/useOpenAIOAuth'
-import { DEFAULT_EXCEL_BPS_MODELS } from '@/constants/account'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -78,7 +78,6 @@ const ModelWhitelistSelectorStub = defineComponent({
   name: 'ModelWhitelistSelector',
   props: {
     modelMappings: { type: Array, default: () => [] },
-    availableModels: { type: Array, default: undefined },
     modelValue: {
       type: Array,
       default: () => []
@@ -446,6 +445,66 @@ describe('EditAccountModal', () => {
     expect(credentials?.region).toBe('eu-central-1')
   })
 
+  it('uses the saved connection until the administrator changes the upstream', async () => {
+    const account = buildAccount()
+    account.notes = 'local notes'
+    const wrapper = mountModal(account)
+    const sync = wrapper.getComponent({ name: 'UpstreamGroupSyncButton' }).get('button')
+    previewUpstreamGroup.mockResolvedValue({ name: 'Updated group' })
+    await sync.trigger('click')
+    await flushPromises()
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id }, expect.anything())
+    expect(wrapper.get<HTMLInputElement>('[data-tour="edit-account-form-name"]').element.value).toBe('Updated group')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('local notes')
+
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://new-relay.example')
+    expect(sync.element.disabled).toBe(true)
+    await wrapper.get('input[type="password"]').setValue('replacement-key')
+    await sync.trigger('click')
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({
+      platform: 'openai', base_url: 'https://new-relay.example', api_key: 'replacement-key', proxy_id: null
+    }, expect.anything())
+    wrapper.unmount()
+  })
+
+  it.each(['apikey', 'oauth'])('can opt a passthrough %s account into model filtering without changing groups', async (type) => {
+    const account = buildAccount()
+    account.type = type
+    account.extra = { openai_passthrough: true }
+    account.group_ids = [17]
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+
+    expect(wrapper.findComponent(ModelWhitelistSelectorStub).exists()).toBe(false)
+    await wrapper.get('[data-testid="edit-openai-passthrough-model-filter"]').setValue(true)
+    await wrapper.get('[data-testid="rewrite-to-snapshot"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.extra.openai_passthrough).toBe(true)
+    expect(payload.extra.openai_passthrough_model_filter).toBe(true)
+    expect(payload.credentials.model_mapping).toEqual({ 'gpt-5.2-2025-12-11': 'gpt-5.2-2025-12-11' })
+    expect(payload.group_ids).toEqual([17])
+    wrapper.unmount()
+  })
+
+  it('loads the saved model filter and removes it when passthrough is disabled', async () => {
+    const account = buildAccount()
+    account.extra = { openai_passthrough: true, openai_passthrough_model_filter: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+
+    expect(wrapper.get<HTMLInputElement>('[data-testid="edit-openai-passthrough-model-filter"]').element.checked).toBe(true)
+    expect(wrapper.findComponent(ModelWhitelistSelectorStub).exists()).toBe(true)
+    await wrapper.get('[data-testid="edit-openai-passthrough-toggle"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_passthrough_model_filter')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    wrapper.unmount()
+  })
+
   it('passes existing non-identity mappings to the whitelist selector and preserves them on save', async () => {
     const account = buildAccount()
     account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-latest': 'deepseek-chat' }
@@ -550,30 +609,6 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.group_ids).toEqual([1])
     expect(account.group_ids).toEqual([1, 2])
-  })
-
-  it('shows the model restriction for Leonardo cookie accounts and saves the whitelist', async () => {
-    const account = {
-      ...buildGrokOAuthAccount(),
-      id: 9,
-      name: 'Leonardo Cookie',
-      platform: 'leonardo',
-      credentials: { model_mapping: { 'gpt-image-2': 'gpt-image-2' } }
-    } as any
-    updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-
-    expect(wrapper.find('[data-testid="oauth-model-mapping-section"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-image-2')
-
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.model_mapping).toEqual({
-      'gpt-image-2': 'gpt-image-2'
-    })
   })
 
   it('reopening the same account rehydrates the OpenAI whitelist from props', async () => {
@@ -1095,108 +1130,6 @@ describe('EditAccountModal', () => {
     )
   })
 
-  it('keeps plan_type on save for Codex OAuth accounts', async () => {
-    const account = buildAccount()
-    account.type = 'oauth'
-    account.credentials = { access_token: 'token', plan_type: 'plus' }
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-    updateAccountMock.mockResolvedValue(account)
-
-    const wrapper = mountModal(account)
-    expect(wrapper.find('[data-testid="excel-bps-section"]').exists()).toBe(false)
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.plan_type).toBe('plus')
-  })
-
-  it('edits only BPS settings on BPS OAuth accounts and drops the legacy BPS whitelist', async () => {
-    const account = buildAccount()
-    account.type = 'bps-oauth'
-    account.credentials = {
-      access_token: 'token',
-      client_id: OPENAI_EXCEL_OAUTH_CLIENT_ID,
-      model_mapping: { 'gpt-5.6-sol': 'gpt-5.6-sol' }
-    }
-    account.extra = { openai_excel_bps_models: ['gpt-5.6-sol'] }
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-    updateAccountMock.mockResolvedValue(account)
-
-    const wrapper = mountModal(account)
-    const bpsSection = wrapper.get('[data-testid="excel-bps-section"]')
-    expect(wrapper.find('[data-testid="excel-bps-toggle"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="edit-openai-flatten-namespaces-toggle"]').exists()).toBe(false)
-    // BPS 区块只剩两个开关，模型只由通用模型限制决定
-    expect(wrapper.find('[data-testid="excel-bps-all-models"]').exists()).toBe(false)
-    expect(bpsSection.findComponent({ name: 'ModelWhitelistSelector' }).exists()).toBe(false)
-    expect(bpsSection.find('[data-testid="excel-bps-cache-creation-as-input"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="excel-bps-ignore-encrypted-content"]').setValue(true)
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    const payload = updateAccountMock.mock.calls[0]?.[1] ?? {}
-    const extra = payload.extra ?? {}
-    expect(extra).not.toHaveProperty('openai_excel_bps_models')
-    expect(extra).not.toHaveProperty('openai_excel_bps')
-    expect(extra.openai_excel_bps_ignore_encrypted_content).toBe(true)
-    expect(extra).not.toHaveProperty('openai_oauth_responses_websockets_v2_mode')
-    expect(extra).not.toHaveProperty('codex_fingerprint_mode')
-    expect(payload.credentials?.model_mapping).toEqual({ 'gpt-5.6-sol': 'gpt-5.6-sol' })
-  })
-
-  it('limits BPS OAuth model candidates and quick-add presets to BPS models', async () => {
-    const account = buildAccount()
-    account.type = 'bps-oauth'
-    account.credentials = {
-      access_token: 'token',
-      client_id: OPENAI_EXCEL_OAUTH_CLIENT_ID,
-      model_mapping: { 'gpt-5.6-sol': 'gpt-5.6-sol', 'bps-custom': 'bps-custom' }
-    }
-
-    const wrapper = mountModal(account)
-    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
-    expect(selector.props('availableModels')).toEqual([...DEFAULT_EXCEL_BPS_MODELS, 'bps-custom'])
-
-    // 「同步上游模型」把结果追加到已选；取消勾选后仍留在候选里
-    selector.vm.$emit('update:modelValue', ['gpt-5.6-sol', 'bps-custom', 'bps-synced'])
-    await flushPromises()
-    selector.vm.$emit('update:modelValue', ['gpt-5.6-sol'])
-    await flushPromises()
-    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('availableModels')).toEqual([
-      ...DEFAULT_EXCEL_BPS_MODELS,
-      'bps-custom',
-      'bps-synced'
-    ])
-
-    const mappingTab = wrapper.findAll('button').find(btn => btn.text() === 'admin.accounts.modelMapping')
-    await mappingTab!.trigger('click')
-    expect(wrapper.findAll('[data-testid="oauth-preset-mapping"]').map(btn => btn.text())).toEqual([
-      '+ GPT-6 Astra',
-      '+ GPT-5.6 Sol',
-      '+ GPT-5.6 Terra'
-    ])
-  })
-
-  it('keeps native model candidates and presets for Codex OAuth accounts', async () => {
-    const account = buildAccount()
-    account.type = 'oauth'
-    account.credentials = { access_token: 'token', model_mapping: { 'gpt-5.2': 'gpt-5.2' } }
-
-    const wrapper = mountModal(account)
-    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('availableModels')).toBeUndefined()
-
-    const mappingTab = wrapper.findAll('button').find(btn => btn.text() === 'admin.accounts.modelMapping')
-    await mappingTab!.trigger('click')
-    const presets = wrapper.findAll('[data-testid="oauth-preset-mapping"]').map(btn => btn.text())
-    expect(presets).toContain('+ GPT-4o')
-    expect(presets).toContain('+ GPT-5.4')
-  })
-
   it('writes the upstream request id header into extra only when it changes', async () => {
     const account = buildAccount()
     account.extra = { openai_compact_mode: 'force_on' }
@@ -1533,6 +1466,34 @@ describe('EditAccountModal', () => {
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_enabled).toBe(true)
+  })
+
+  it('puts the rate sync toggle on its own row, outside the rate grid cell', () => {
+    const wrapper = mountModal(buildAccount())
+    const row = wrapper.get('[data-testid="upstream-billing-rate-sync-row"]')
+    expect(row.find('[data-testid="upstream-billing-rate-sync"]').exists()).toBe(true)
+    expect(row.element.closest('.grid')).toBeNull()
+    expect(wrapper.get('[data-testid="account-rate-multiplier"]').element.closest('.grid')).not.toBeNull()
+  })
+
+  it('opts into group sync independently and clears it when probing stops', async () => {
+    const account = buildAccount()
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const group = wrapper.get('[data-testid="upstream-billing-group-sync"]')
+    const probe = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
+    const rate = wrapper.get('[data-testid="upstream-billing-rate-sync"]')
+    expect(group.attributes('aria-checked')).toBe('false')
+    await group.trigger('click')
+    expect(probe.attributes('aria-checked')).toBe('true')
+    expect(rate.attributes('aria-checked')).toBe('false')
+    await wrapper.get('form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.lastCall?.[1]).toMatchObject({
+      upstream_billing_group_sync_enabled: true, upstream_billing_rate_sync_enabled: false
+    })
+    await probe.trigger('click')
+    expect(group.attributes('aria-checked')).toBe('false')
+    wrapper.unmount()
   })
 
   it('enabling rate sync also enables probing and stops submitting a manual rate', async () => {
@@ -1924,66 +1885,6 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.kiro_credit_unit_price_usd).toBe(0.08)
   })
 
-  it('hydrates and submits Leonardo cookie credit unit price in extra', async () => {
-    const account = {
-      ...buildGrokOAuthAccount(),
-      id: 10,
-      name: 'Leonardo Cookie',
-      platform: 'leonardo',
-      credentials: {},
-      extra: { leonardo_credit_unit_price_usd: 0.0014 }
-    } as any
-    updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-    expect(wrapper.find('[data-testid="kiro-credit-unit-price-usd"]').exists()).toBe(false)
-    const input = wrapper.get<HTMLInputElement>('[data-testid="leonardo-credit-unit-price-usd"]')
-
-    expect(input.element.value).toBe('0.0014')
-
-    await input.setValue('0.0012')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
-    expect(extra?.leonardo_credit_unit_price_usd).toBe(0.0012)
-    expect(extra).not.toHaveProperty('kiro_credit_unit_price_usd')
-  })
-
-  it('hydrates and submits Leonardo cookie image limits in extra', async () => {
-    const account = {
-      ...buildGrokOAuthAccount(),
-      id: 12,
-      name: 'Leonardo Cookie',
-      platform: 'leonardo',
-      credentials: {},
-      extra: { leonardo_max_quality: 'high', leonardo_max_short_edge: 1536, leonardo_max_upscale_factor: 1.5 }
-    } as any
-    updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-    const quality = wrapper.get<HTMLSelectElement>('[data-testid="leonardo-max-quality"]')
-    const shortEdge = wrapper.get<HTMLInputElement>('[data-testid="leonardo-max-short-edge"]')
-    const factor = wrapper.get<HTMLInputElement>('[data-testid="leonardo-max-upscale-factor"]')
-    expect(quality.element.value).toBe('high')
-    expect(shortEdge.element.value).toBe('1536')
-    expect(factor.element.value).toBe('1.5')
-
-    await quality.setValue('medium')
-    await shortEdge.setValue('1024')
-    await factor.setValue('2')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
-    expect(extra).toMatchObject({
-      leonardo_max_quality: 'medium',
-      leonardo_max_short_edge: 1024,
-      leonardo_max_upscale_factor: 2
-    })
-  })
-
   it('hydrates and submits Fish native max quality', async () => {
     const account = {
       ...buildAccount(),
@@ -2020,20 +1921,6 @@ describe('EditAccountModal', () => {
 
     const wrapper = mountModal(account)
     expect(wrapper.find('[data-testid="fish-max-quality"]').exists()).toBe(false)
-  })
-
-  it('does not show the Leonardo credit unit price for relay accounts', () => {
-    const account = {
-      ...buildGrokAPIKeyAccount(),
-      id: 11,
-      name: 'Leonardo Relay',
-      platform: 'leonardo'
-    } as any
-
-    const wrapper = mountModal(account)
-
-    expect(wrapper.find('[data-testid="leonardo-credit-unit-price-usd"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="leonardo-image-limits"]').exists()).toBe(false)
   })
 
   it('allows saving apikey account when backend redacted api_key but credentials_status reports it exists', async () => {
@@ -2614,5 +2501,92 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
 
     expect(checkedScopes(wrapper)).toEqual(['temp-unsched-scope-model'])
     wrapper.unmount()
+  })
+})
+
+describe('EditAccountModal IQ check', () => {
+  beforeEach(() => {
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  afterEach(() => vi.clearAllMocks())
+
+  it('turns the IQ check on in record-only mode with a model and a clamped interval', async () => {
+    const account = buildAccount()
+    account.type = 'oauth'
+    account.extra = { iq_check_state: { result: 'failed' } }
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="iq-check-model"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="iq-check-enabled"]').trigger('click')
+    expect((wrapper.get('[data-testid="iq-check-mode-record"]').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('[data-testid="iq-check-model"]').setValue(' gpt-5.5 ')
+    await wrapper.get('[data-testid="iq-check-interval"]').setValue('5')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).toMatchObject({ iq_check_enabled: true, iq_check_model: 'gpt-5.5', iq_check_interval_minutes: 10 })
+    expect(extra).not.toHaveProperty('iq_check_auto_disable')
+    wrapper.unmount()
+  })
+
+  it('saves the auto-stop mode', async () => {
+    const account = buildAccount()
+    account.extra = { iq_check_enabled: true }
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="iq-check-mode-auto"]').setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).toMatchObject({ iq_check_enabled: true, iq_check_auto_disable: true })
+    wrapper.unmount()
+  })
+
+  it('loads the saved settings and removes them when the check is turned off', async () => {
+    const account = buildAccount()
+    account.extra = { iq_check_enabled: true, iq_check_auto_disable: true, iq_check_model: 'gpt-5.5', iq_check_interval_minutes: 30 }
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    expect((wrapper.get('[data-testid="iq-check-mode-auto"]').element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get('[data-testid="iq-check-model"]').element as HTMLInputElement).value).toBe('gpt-5.5')
+    expect((wrapper.get('[data-testid="iq-check-interval"]').element as HTMLInputElement).value).toBe('30')
+    await wrapper.get('[data-testid="iq-check-enabled"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).not.toHaveProperty('iq_check_enabled')
+    expect(extra).not.toHaveProperty('iq_check_auto_disable')
+    expect(extra).not.toHaveProperty('iq_check_model')
+    expect(extra).not.toHaveProperty('iq_check_interval_minutes')
+    wrapper.unmount()
+  })
+
+  it('warns that turning the check off does not restore an account it stopped', () => {
+    const account = buildAccount()
+    account.extra = { iq_check_state: { result: 'failed', disabled_by_check: true } }
+    const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="iq-check-stopped-warning"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    const healthy = mountModal(buildAccount())
+    expect(healthy.find('[data-testid="iq-check-stopped-warning"]').exists()).toBe(false)
+    healthy.unmount()
+  })
+
+  it('shows the IQ check only for OpenAI accounts', () => {
+    const openai = mountModal(buildAccount())
+    expect(openai.find('[data-testid="iq-check-section"]').exists()).toBe(true)
+    openai.unmount()
+
+    const anthropic = buildAccount()
+    anthropic.platform = 'anthropic'
+    const other = mountModal(anthropic)
+    expect(other.find('[data-testid="iq-check-section"]').exists()).toBe(false)
+    other.unmount()
   })
 })

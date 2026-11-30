@@ -691,6 +691,11 @@ func (a *Account) PrepareSharedSnapshot() {
 	a.modelMappingCacheShared = true
 }
 
+// SharedSnapshotCurrent 报告账号是否为 PrepareSharedSnapshot 处理过的母本，且其预解析结果对应当前的运行时模型映射版本。
+func (a *Account) SharedSnapshotCurrent() bool {
+	return a != nil && a.modelMappingCacheShared && a.modelMappingCacheRuntimeVersion == xai.RuntimeModelMappingVersion()
+}
+
 func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]string {
 	if a.Credentials == nil {
 		// 部分平台在未显式配置 model_mapping 时仍应使用默认映射，
@@ -751,8 +756,6 @@ func defaultModelMappingForPlatform(platform string) map[string]string {
 		return domain.DefaultAntigravityModelMapping
 	case domain.PlatformKiro:
 		return domain.DefaultKiroModelMapping
-	case domain.PlatformLeonardo:
-		return domain.DefaultLeonardoModelMapping
 	case domain.PlatformFish:
 		return domain.DefaultFishModelMapping
 	default:
@@ -982,8 +985,8 @@ func resolveRequestedModelInMapping(mapping map[string]string, requestedModel st
 // IsModelSupported 检查模型是否在 model_mapping 中（支持通配符）。
 // 对带默认映射的平台（如 Antigravity/Kiro），未显式配置时也会先回退到默认映射。
 //
-// 例外：OpenAI OAuth 账号（Codex 上游）的空映射会排除明确属于其他厂商
-// 家族的模型（deepseek-*/glm-* 等）——转发阶段 normalizeOpenAIModelForUpstream
+// 例外：OpenAI OAuth 账号（Codex 上游）的空映射与透传模式都会排除明确属于
+// 其他厂商家族的模型（claude-*/deepseek-*/glm-* 等）——转发阶段 normalizeOpenAIModelForUpstream
 // 会把未知模型原样透传，Codex 上游对这类模型必然返回不可重试的 400，导致
 // 请求卡死在该账号上、无法 failover 到真正支持该模型的 API Key 账号（#3662）。
 // 未知/自定义别名仍保持允许（兼容渠道级映射），见 isOpenAIOAuthServableModel。
@@ -996,31 +999,32 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 }
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
-	// BPS-only（bps-oauth）账号没有原生 Codex 通道：不具备 BPS 资格（free / 影子）时
-	// 不服务任何模型；其余按下方 model_mapping 判定，空映射只放行默认 BPS 模型。
-	if a.IsBPSOAuth() && !a.IsExcelBPSEnabled() {
-		return false
-	}
-	// 透传模式仅替换认证、模型语义完全交由上游决定，因此放行所有模型。
+	// 透传模式仅替换认证、模型语义交由上游决定，因此除下面 OAuth 的异族厂商模型外放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
 	// model_mapping 白名单错误排除出候选集，导致 no available accounts / 404（issue #4936）。
 	if a.IsOpenAIPassthroughEnabled() {
-		return true
+		// OAuth 与 Setup Token 透传的出口恒为 chatgpt.com/backend-api/codex（见
+		// buildUpstreamRequestOpenAIPassthrough），异族厂商模型在那里必然是不可重试的 400，
+		// 因此透传也要在调度阶段跳过它们；API Key 透传的上游由 base_url 决定，不受此限。
+		if a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(requestedModel) {
+			return false
+		}
+		if !a.IsOpenAIPassthroughModelFilterEnabled() {
+			return true
+		}
+		// Explicit opt-in filters candidates by source keys only. Forward still
+		// ignores mapping targets and preserves the passthrough request body.
+		mapping := a.GetModelMapping()
+		return len(mapping) == 0 || mappingSupportsRequestedModel(mapping, strings.TrimSpace(requestedModel))
 	}
-	// Leonardo 只服务平台已实现的模型（首期仅 gpt-image-2），自定义映射也绕不过去。
-	if a.Platform == PlatformLeonardo {
-		return leonardoAccountSupportsModel(a, requestedModel)
-	}
-	// fish 同理：token 原生号与中转号都只承接 fish 公共名（gpt-image 家族）。
+	// fish 的 token 原生号与中转号都只承接 fish 公共名（gpt-image 家族），
+	// 自定义映射也绕不过去。
 	if a.Platform == PlatformFish {
 		return fishAccountSupportsModel(a, requestedModel)
 	}
 	mapping := a.GetModelMapping()
 	if len(mapping) == 0 {
-		if a.IsBPSOAuth() {
-			return isExcelBPSDefaultModel(requestedModel)
-		}
 		if a.IsOpenAIOAuth() {
 			return isOpenAIOAuthServableModel(requestedModel)
 		}
@@ -1568,9 +1572,9 @@ func (a *Account) IsOpenAIApiKey() bool {
 // 适用 openai、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）与 OpenCode Go；
 // grok 走 GetGrokBaseURL，此处对 grok 返回 "" 以保持原有行为。
 func (a *Account) GetOpenAIBaseURL() string {
-	// Leonardo / fish 中转号借用 OpenAI Images 转发链路做分组兜底，必须返回它
+	// fish 中转号借用 OpenAI Images 转发链路做分组兜底，必须返回它
 	// 自己的 base_url，否则会落到 api.openai.com。
-	if isLeonardoRelayAccount(a) || isFishRelayAccount(a) {
+	if isFishRelayAccount(a) {
 		return strings.TrimRight(strings.TrimSpace(a.GetCredential("base_url")), "/")
 	}
 	if !a.IsOpenAI() && !a.IsMultiProtocolAPIKey() {
@@ -1803,7 +1807,7 @@ func (a *Account) GetOpenAIAccessToken() string {
 }
 
 func (a *Account) GetOpenAIRefreshToken() string {
-	if !a.IsOpenAIOAuthCredentialAccount() {
+	if !a.IsOpenAIOAuth() {
 		return ""
 	}
 	return a.GetCredential("refresh_token")
@@ -1976,7 +1980,7 @@ func (a *Account) GetOpenAIProtocolAPIKey() string {
 	if a == nil {
 		return ""
 	}
-	if isLeonardoRelayAccount(a) || isFishRelayAccount(a) {
+	if isFishRelayAccount(a) {
 		return a.GetCredential("api_key")
 	}
 	if a.IsMultiProtocolAPIKey() {
@@ -1995,19 +1999,15 @@ func (a *Account) GetOpenAIUserAgent() string {
 	return a.GetCredential("user_agent")
 }
 
-// GetChatGPTAccountID returns the ChatGPT workspace of an OpenAI subscription
-// credential (Codex OAuth, setup token or BPS-only). It identifies the account
-// only; callers that send ChatGPT headers gate on the native protocol
-// themselves (see openai_chatgpt_headers.go).
 func (a *Account) GetChatGPTAccountID() string {
-	if !a.IsOpenAIOAuthLike() && !a.IsBPSOAuth() {
+	if !a.IsOpenAIOAuthLike() {
 		return ""
 	}
 	return a.GetCredential("chatgpt_account_id")
 }
 
 func (a *Account) IsChatGPTAccountFedRAMP() bool {
-	if (!a.IsOpenAIOAuthLike() && !a.IsBPSOAuth()) || a.Credentials == nil {
+	if !a.IsOpenAIOAuthLike() || a.Credentials == nil {
 		return false
 	}
 	v, ok := a.Credentials["chatgpt_account_is_fedramp"]
@@ -2268,7 +2268,7 @@ func (a *Account) GetOpenAIOrganizationID() string {
 }
 
 func (a *Account) GetOpenAITokenExpiresAt() *time.Time {
-	if !a.IsOpenAIOAuthCredentialAccount() {
+	if !a.IsOpenAIOAuth() {
 		return nil
 	}
 	return a.GetCredentialAsTime("expires_at")
@@ -2334,8 +2334,7 @@ func (a *Account) IsCodexTelemetryEnabled() bool {
 // 兼容字段：accounts.extra.openai_oauth_passthrough（历史 OAuth 开关）。
 // 字段缺失或类型不正确时，按 false（关闭）处理。
 func (a *Account) IsOpenAIPassthroughEnabled() bool {
-	// BPS 转发始终应用账号映射，透传对 bps-oauth 不生效。
-	if a == nil || !a.IsOpenAI() || a.Extra == nil || a.IsBPSOAuth() {
+	if a == nil || !a.IsOpenAI() || a.Extra == nil {
 		return false
 	}
 	if enabled, ok := a.Extra["openai_passthrough"].(bool); ok {
@@ -2345,6 +2344,13 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 		return enabled
 	}
 	return false
+}
+
+// IsOpenAIPassthroughModelFilterEnabled reports the explicit opt-in to model
+// filtering during passthrough account selection. Missing or invalid values
+// preserve the default behavior of ignoring leftover model_mapping entries.
+func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
+	return a.IsOpenAIPassthroughEnabled() && a.Extra["openai_passthrough_model_filter"] == true
 }
 
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。
@@ -2360,48 +2366,7 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 // 优先级：
 // 1. 按账号类型读取分类型字段
 // 2. 分类型字段缺失时，回退兼容字段
-// IsExcelBPSEnabled reports whether the account routes through the Excel
-// gateway (bps.openai.com). BPS is the only channel of a BPS-only (bps-oauth)
-// account, so it is always on for eligible accounts; the account's model
-// restriction decides what it serves. Free-plan accounts are never eligible.
-func (a *Account) IsExcelBPSEnabled() bool {
-	return excelBPSRouteEligible(a)
-}
-
-const ExcelBPSIgnoreEncryptedContentKey = "openai_excel_bps_ignore_encrypted_content"
-
-// IsExcelBPSIgnoreEncryptedContentEnabled opts into replacing ciphertext that
-// BPS cannot forward, such as sub-agent messages in an old Codex conversation,
-// with an omission notice instead of rejecting the whole request.
-func (a *Account) IsExcelBPSIgnoreEncryptedContentEnabled() bool {
-	if !a.IsExcelBPSEnabled() {
-		return false
-	}
-	enabled, _ := a.Extra[ExcelBPSIgnoreEncryptedContentKey].(bool)
-	return enabled
-}
-
-// IsExcelBPSCacheCreationAsInputEnabled controls local billing and downstream usage.
-// The setting has no effect unless this account uses the Excel/BPS protocol.
-func (a *Account) IsExcelBPSCacheCreationAsInputEnabled() bool {
-	if !a.IsExcelBPSEnabled() {
-		return false
-	}
-	enabled, _ := a.Extra["openai_excel_bps_cache_creation_as_input"].(bool)
-	return enabled
-}
-
-// IsExcelBPSEnabledForModel reports whether a request for this model routes
-// through BPS. Every model of an eligible BPS-only account does; which models
-// the account accepts at all is its model restriction (IsModelSupported).
-func (a *Account) IsExcelBPSEnabledForModel(requestedModel string) bool {
-	return a.IsExcelBPSEnabled()
-}
-
 func (a *Account) IsOpenAIResponsesWebSocketV2Enabled() bool {
-	if a.IsBPSOAuth() {
-		return false
-	}
 	if a == nil || !a.IsOpenAI() || a.Extra == nil {
 		return false
 	}
@@ -2593,9 +2558,8 @@ func (a *Account) IsAnthropicAPIKeyPassthroughEnabled() bool {
 }
 
 // CreditUnitPriceUSD returns the account-level USD price per upstream credit used
-// for display-only cost estimates (Kiro: extra.kiro_credit_unit_price_usd, Leonardo:
-// extra.leonardo_credit_unit_price_usd). Unset, non-numeric or non-positive values
-// yield 0.
+// for display-only cost estimates (Kiro: extra.kiro_credit_unit_price_usd).
+// Unset, non-numeric or non-positive values yield 0.
 func (a *Account) CreditUnitPriceUSD() float64 {
 	if a == nil || a.Extra == nil {
 		return 0
@@ -2604,8 +2568,6 @@ func (a *Account) CreditUnitPriceUSD() float64 {
 	switch a.Platform {
 	case PlatformKiro:
 		key = "kiro_credit_unit_price_usd"
-	case PlatformLeonardo:
-		key = "leonardo_credit_unit_price_usd"
 	default:
 		return 0
 	}
@@ -2633,12 +2595,6 @@ func (a *Account) CreditUnitPriceUSD() float64 {
 // ValidateKiroCreditUnitPriceFromExtra rejects invalid account-level Kiro credit pricing.
 func ValidateKiroCreditUnitPriceFromExtra(extra map[string]any) error {
 	return validateCreditUnitPriceFromExtra(extra, "kiro_credit_unit_price_usd")
-}
-
-// ValidateLeonardoCreditUnitPriceFromExtra rejects invalid account-level Leonardo
-// credit pricing (USD per Leonardo credit; display-only today-stats estimate).
-func ValidateLeonardoCreditUnitPriceFromExtra(extra map[string]any) error {
-	return validateCreditUnitPriceFromExtra(extra, "leonardo_credit_unit_price_usd")
 }
 
 // validateCreditUnitPriceFromExtra checks extra[key] is a finite number >= 0 and
@@ -2695,10 +2651,8 @@ const (
 // 三态：default（跟随渠道）/ enabled（强制开启）/ disabled（强制关闭）。
 // 兼容旧 bool 值：true→enabled, false→default（并记录 debug 日志）。
 func (a *Account) GetWebSearchEmulationMode() string {
-	// OpenAI API Key accounts reach this via /v1/messages; their upstreams
-	// (DeepSeek etc. over Chat Completions) have no web_search tool.
 	if a == nil || a.Type != AccountTypeAPIKey || a.Extra == nil ||
-		(a.Platform != PlatformAnthropic && a.Platform != PlatformOpenAI) {
+		!webSearchEmulationPlatformEnabled(a.Platform) {
 		return WebSearchModeDefault
 	}
 	raw := a.Extra[featureKeyWebSearchEmulation]
@@ -2720,6 +2674,17 @@ func (a *Account) GetWebSearchEmulationMode() string {
 	default:
 		return WebSearchModeDefault
 	}
+}
+
+// webSearchEmulationPlatformEnabled reports whether API key accounts of the
+// platform can set the account-level web search emulation mode. Keep it in sync
+// with WEB_SEARCH_EMULATION_PLATFORMS in frontend/src/views/admin/ChannelsView.vue.
+func webSearchEmulationPlatformEnabled(platform string) bool {
+	switch platform {
+	case PlatformAnthropic, PlatformOpenAI, PlatformZhipu, PlatformCommandCode, PlatformOpenCodeGo, PlatformMiniMax:
+		return true
+	}
+	return false
 }
 
 // IsCodexCLIOnlyEnabled 返回 OpenAI OAuth 账号是否启用"仅允许 Codex 官方客户端"。

@@ -118,6 +118,7 @@ func RegisterAdminRoutes(
 
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
+		registerAccountCheckinRoutes(admin, h)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -385,9 +386,11 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 	{
 		accounts.GET("", h.Admin.Account.List)
 		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
+		accounts.GET("/iq-check-drawings", h.Admin.Account.ListIQCheckDrawings)
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
+		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
@@ -951,4 +954,31 @@ func channelMonitorModeV2Guard(settingService *service.SettingService) gin.Handl
 		}
 		c.Next()
 	}
+}
+
+// Check-in tasks and notification destinations are managed by JWT administrators,
+// not by delegated API keys (even full-access keys).
+func registerAccountCheckinRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h.Admin.AccountCheckin == nil {
+		return
+	}
+	jwtOnly := func(c *gin.Context) {
+		if c.GetHeader("x-api-key") != "" {
+			c.AbortWithStatusJSON(403, gin.H{"message": "JWT administrator required"})
+			return
+		}
+		c.Next()
+	}
+	ch := h.Admin.AccountCheckin
+	group := admin.Group("/account-checkins", jwtOnly)
+	group.GET("", ch.List)
+	group.PUT("", ch.Save)
+	group.DELETE("/:id", ch.Delete)
+	group.POST("/:id/run", ch.Run)
+	group.GET("/history", ch.History)
+	notify := admin.Group("/notification-center", jwtOnly)
+	notify.GET("/settings", ch.GetNotificationSettings)
+	notify.PUT("/settings", ch.SaveNotificationSettings)
+	notify.POST("/test", ch.TestNotification)
+	notify.GET("/history", ch.NotificationHistory)
 }

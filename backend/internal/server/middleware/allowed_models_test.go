@@ -219,7 +219,7 @@ func TestRequireAllowedModelsClassifiesBodyReadFailures(t *testing.T) {
 			{name: "timeout", err: os.ErrDeadlineExceeded, status: http.StatusRequestTimeout, message: "Timed out reading request body"},
 			{name: "timeout_also_cancels_context", err: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, cancelOnRead: true, status: http.StatusRequestTimeout, message: "Timed out reading request body"},
 			{name: "truncated", err: io.ErrUnexpectedEOF, status: http.StatusBadRequest, message: "Failed to read request body"},
-			{name: "oversized", status: http.StatusRequestEntityTooLarge, message: "Request body is too large"},
+			{name: "oversized", status: http.StatusRequestEntityTooLarge, message: "Request body too large, limit is 8B"},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				router := gin.New()
@@ -250,7 +250,11 @@ func TestRequireAllowedModelsClassifiesBodyReadFailures(t *testing.T) {
 				if tc.cancelBefore {
 					require.Empty(t, w.Body.String())
 				} else {
-					expected, err := json.Marshal(map[string]any{"error": map[string]string{"type": "invalid_request_error", "message": tc.message}})
+					payload := map[string]any{"error": map[string]string{"type": "invalid_request_error", "message": tc.message}}
+					if path == "/v1/messages" {
+						payload["type"] = "error"
+					}
+					expected, err := json.Marshal(payload)
 					require.NoError(t, err)
 					require.JSONEq(t, string(expected), w.Body.String())
 				}

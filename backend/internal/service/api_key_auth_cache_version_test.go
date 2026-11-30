@@ -70,9 +70,11 @@ func TestAPIKeyService_RejectsV15AuthSnapshotWithoutReasoningEffortPolicy(t *tes
 func TestAPIKeyService_RejectsLegacyAuthSnapshotsFromEitherFork(t *testing.T) {
 	svc := &APIKeyService{}
 	for name, snapshot := range map[string]*APIKeyAuthSnapshot{
-		"local_without_image_billing":    {Version: 26, AllowedModels: []string{"gpt-5"}},
-		"upstream_without_key_allowlist": {Version: 26, Group: &APIKeyAuthGroupSnapshot{ImageCountBilling: true}},
-		"local_v27_without_privacy":      {Version: 27, AllowedModels: []string{"gpt-5"}, Group: &APIKeyAuthGroupSnapshot{ImageCountBilling: true}},
+		"local_v29_without_ultrafast":        {Version: 29, AllowedModels: []string{"gpt-5"}},
+		"upstream_v29_without_key_allowlist": {Version: 29, Group: &APIKeyAuthGroupSnapshot{ForceOpenAIUltrafast: true}},
+		"local_without_image_billing":        {Version: 26, AllowedModels: []string{"gpt-5"}},
+		"upstream_without_key_allowlist":     {Version: 26, Group: &APIKeyAuthGroupSnapshot{ImageCountBilling: true}},
+		"local_v27_without_privacy":          {Version: 27, AllowedModels: []string{"gpt-5"}, Group: &APIKeyAuthGroupSnapshot{ImageCountBilling: true}},
 		"upstream_v28_without_key_allowlist": {Version: 28, Group: &APIKeyAuthGroupSnapshot{
 			ImageCountBilling: true, RequirePrivacySet: true,
 		}},
@@ -92,6 +94,7 @@ func TestAPIKeyAuthSnapshotPreservesKeyAllowlistImageBillingAndPrivacy(t *testin
 	apiKey.AllowedModels = []string{"gpt-5"}
 	apiKey.Group.ImageCountBilling = true
 	apiKey.Group.RequirePrivacySet = true
+	apiKey.Group.ForceOpenAIUltrafast = true
 
 	payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: svc.snapshotFromAPIKey(context.Background(), apiKey)})
 	require.NoError(t, err)
@@ -106,4 +109,5 @@ func TestAPIKeyAuthSnapshotPreservesKeyAllowlistImageBillingAndPrivacy(t *testin
 	require.NotNil(t, restored.Group)
 	require.True(t, restored.Group.ImageCountBilling)
 	require.True(t, restored.Group.RequirePrivacySet)
+	require.True(t, restored.Group.ForceOpenAIUltrafast)
 }

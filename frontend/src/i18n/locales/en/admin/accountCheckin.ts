@@ -1,0 +1,70 @@
+export default {
+  "title": "Account check-in",
+  "description": "Manage supported providers, scheduled account check-ins and notifications.",
+  "refresh": "Refresh",
+  "notificationSettings": "Notification settings",
+  "add": "Add check-in",
+  "account": "Account",
+  "provider": "Provider",
+  "schedule": "Schedule",
+  "status": "Today's status",
+  "credit": "Credits",
+  "actions": "Actions",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "run": "Check in now",
+  "edit": "Edit",
+  "remove": "Remove",
+  "loading": "Loading…",
+  "empty": "No check-in tasks. Add a task to get started.",
+  "history": "Check-in history",
+  "day": "Date / time",
+  "attempts": "Attempts",
+  "detail": "Detail",
+  "noRecords": "No records",
+  "chooseAccount": "Select an existing account",
+  "auto": "Enable automatic check-in",
+  "scheduleHint": "Daily check-in uses the provider timezone, with catch-up after restart. Only configure accounts you are authorized to use.",
+  "cancel": "Cancel",
+  "save": "Save",
+  "removeConfirm": "Remove the check-in task for {name}? History will be retained.",
+  "telegramHint": "Shared notification channel. Test messages use saved settings.",
+  "tokenSaved": "Configured; leave blank to keep existing token",
+  "enterToken": "Enter Telegram Bot Token",
+  "clearToken": "Clear saved token",
+  "events": "Notification events",
+  "successNotice": "Check-in success",
+  "failureNotice": "Check-in failure or authorization issue",
+  "testNotification": "Send test notification",
+  "deliveryHistory": "Delivery history",
+  "taskCount": "Check-in accounts",
+  "todaySuccess": "Checked in today",
+  "todayCredit": "Credits earned today",
+  "error": "Operation failed",
+  "saved": "Saved",
+  "testQueued": "Test notification queued; refresh delivery history to see the result",
+  "states": {
+    "success": "Success",
+    "already": "Already checked in",
+    "retry": "Waiting for retry",
+    "failed": "Failed",
+    "not_eligible": "Not eligible",
+    "event_ended": "Activity ended",
+    "auth_required": "Reauthorization required",
+    "running": "Running",
+    "pending": "Pending",
+    "sending": "Sending",
+    "sent": "Sent"
+  },
+  "event": {
+    "account": {
+      "checkin": {
+        "success": "Check-in success",
+        "failure": "Check-in failure"
+      }
+    },
+    "notification": {
+      "test": "Test notification"
+    }
+  }
+}

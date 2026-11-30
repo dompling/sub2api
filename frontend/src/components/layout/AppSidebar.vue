@@ -485,6 +485,12 @@ const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
 }
 
+const AccountCheckinIcon = {
+  render: () => h('svg', { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' }, [
+    h('path', { 'stroke-linecap': 'round', 'stroke-linejoin': 'round', d: 'M6 3v3m12-3v3M3 9h18M5 5h14a2 2 0 012 2v13a1 1 0 01-1 1H4a1 1 0 01-1-1V7a2 2 0 012-2zm4 10 2 2 4-5' })
+  ])
+}
+
 const BellIcon = {
   render: () =>
     h(
@@ -814,6 +820,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    { path: '/admin/account-checkins', label: t('nav.accountCheckin'), icon: AccountCheckinIcon },
     { path: '/admin/prompt-rules', label: t('nav.promptRules'), icon: PromptIcon },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },

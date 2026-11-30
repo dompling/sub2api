@@ -561,6 +561,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/account-checkins',
+    name: 'AdminAccountCheckin',
+    component: () => import('@/views/admin/AccountCheckinView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Account check-in',
+      titleKey: 'admin.accountCheckin.title',
+      descriptionKey: 'admin.accountCheckin.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

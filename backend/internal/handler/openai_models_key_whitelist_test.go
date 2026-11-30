@@ -25,7 +25,7 @@ func newPinnedModelsKeyWhitelistFixture(t *testing.T) (*OpenAIGatewayHandler, *s
 		newPinnedCodexAccount(1, service.StatusActive, true, false),
 		newPinnedCodexAccount(2, service.StatusActive, true, false),
 	}, upstream, 3)
-	t.Cleanup(codex.gatewayService.StopOpenAICodexTicketHarvester)
+	t.Cleanup(codex.gatewayService.CloseOpenAIWSPool)
 	group := &service.Group{
 		ID: 96, Platform: service.PlatformOpenAI,
 		ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"model-*", "extra-exact", "key-hidden"}},
