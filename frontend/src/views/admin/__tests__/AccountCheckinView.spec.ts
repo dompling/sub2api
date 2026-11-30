@@ -41,7 +41,7 @@ const page: CheckinPage = {
   ],
   tasks: [{
     id: 42, name: 'Existing', provider: 'workbuddy', enabled: true, schedule_time: '09:00',
-    account_ids: [9], members: [{ account_id: 9, name: 'Occupied', status: 'pending', credit: 0, detail: '' }]
+    account_ids: [9], members: [{ account_id: 9, name: 'Occupied', status: 'pending', credit: 0, detail: '', can_run: true }]
   }]
 }
 
@@ -94,6 +94,65 @@ describe('AccountCheckinView group tasks', () => {
     expect(rows[1].text()).toContain('Account succeeded')
     await button('close').trigger('click')
     expect(wrapper.findAll('section table')).toHaveLength(0)
+  })
+
+  it('groups historical account results in one row with an independent details dialog', async () => {
+    api.history.mockResolvedValue([{
+      task_id: 17, name: 'Previous task', provider: 'workbuddy', day: '2026-11-29',
+      updated_at: '2026-11-29T00:15:00Z',
+      members: [
+        { account_id: 7, name: 'Historical success', provider: 'workbuddy', day: '2026-11-29', status: 'success', credit: 100, detail: 'Checked in', attempts: 1 },
+        { account_id: 8, name: 'Historical failure', provider: 'workbuddy', day: '2026-11-29', status: 'failed', credit: 0, detail: 'Temporary failure', attempts: 3 },
+      ],
+    }])
+    await mountPage()
+    const historyTable = wrapper.findAll('table')[1]
+    expect(historyTable.findAll('tbody tr')).toHaveLength(1)
+    expect(historyTable.text()).toContain('Previous task')
+    expect(historyTable.text()).not.toContain('Historical success')
+    expect(historyTable.text()).toContain('100')
+    await button('viewDetails').trigger('click')
+    const rows = wrapper.findAll('section table tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('Historical failure')
+    expect(rows[0].text()).toContain('3')
+    expect(rows[1].text()).toContain('Historical success')
+    await button('close').trigger('click')
+    expect(wrapper.findAll('section table')).toHaveLength(0)
+  })
+
+  it('allows manual check-in when a failed account is eligible for a retry', async () => {
+    api.list.mockResolvedValue({
+      ...page,
+      tasks: [{
+        ...page.tasks[0],
+        account_ids: [7, 8],
+        members: [
+          { account_id: 7, name: 'Succeeded', status: 'success', credit: 100, detail: '', can_run: false },
+          { account_id: 8, name: 'Failed', status: 'failed', credit: 0, detail: '', can_run: true },
+        ],
+      }],
+    })
+    await mountPage()
+    expect((button('run').element as HTMLButtonElement).disabled).toBe(false)
+    await button('run').trigger('click')
+    await flushPromises()
+    expect(api.run).toHaveBeenCalledWith(42)
+  })
+
+  it('disables manual check-in if every account is complete or ineligible', async () => {
+    api.list.mockResolvedValue({
+      ...page,
+      tasks: [{
+        ...page.tasks[0],
+        members: [
+          { account_id: 7, name: 'Succeeded', status: 'success', credit: 100, detail: '', can_run: false },
+          { account_id: 8, name: 'Rate-limited', status: 'failed', credit: 0, detail: 'Provider rate limit', can_run: false },
+        ],
+      }],
+    })
+    await mountPage()
+    expect((button('run').element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('selects multiple available accounts and saves one task', async () => {

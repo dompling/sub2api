@@ -28,6 +28,8 @@ export interface CheckinOutcome {
 }
 
 export interface CheckinTaskMember extends CheckinOutcome {
+  can_run?: boolean
+  attempts?: number
   account_id: number
   name: string
 }
@@ -53,6 +55,15 @@ export interface CheckinRecord extends CheckinOutcome {
   day: string
   attempts: number
   updated_at: string
+}
+
+export interface CheckinTaskRecord {
+  task_id: number
+  name: string
+  provider: string
+  day: string
+  updated_at: string
+  members: CheckinRecord[]
 }
 
 export interface NotificationSettings {
@@ -94,8 +105,8 @@ export const accountCheckinAPI = {
   async run(id: number): Promise<CheckinQueued> {
     return (await apiClient.post<CheckinQueued>(`${tasks}/${id}/run`)).data
   },
-  async history(): Promise<CheckinRecord[]> {
-    return (await apiClient.get<CheckinRecord[]>(`${tasks}/history`)).data
+  async history(): Promise<CheckinTaskRecord[]> {
+    return (await apiClient.get<CheckinTaskRecord[]>(`${tasks}/history`)).data
   },
   async getNotificationSettings(): Promise<NotificationSettings> {
     return (await apiClient.get<NotificationSettings>(`${notifications}/settings`)).data

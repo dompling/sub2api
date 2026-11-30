@@ -32,7 +32,7 @@
               <tr v-for="task in page.tasks" :key="task.id" class="align-middle transition-colors hover:bg-gray-50/60 dark:hover:bg-dark-800/40">
                 <td class="px-4 py-3">
                   <div class="max-w-56 truncate font-medium text-gray-900 dark:text-white" :title="task.name">{{ task.name }}</div>
-                  <button type="button" class="mt-1 inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20" @click="detailTaskId = task.id">
+                  <button type="button" class="mt-1 inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20" @click="openTaskDetails(task.id)">
                     <Icon name="eye" size="xs" />{{ t('admin.accountCheckin.memberCount', { count: task.members.length }) }}
                   </button>
                 </td>
@@ -54,7 +54,7 @@
                 <td class="px-4 py-3 font-medium tabular-nums text-gray-900 dark:text-white">{{ formatCredit(taskCredit(task)) }}</td>
                 <td class="px-4 py-3">
                   <div class="flex gap-2">
-                    <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id) || !canRun(task)" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
+                    <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id) || !canRun(task)" :title="t('admin.accountCheckin.manualHint')" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
                     <button class="btn btn-secondary btn-sm" @click="openTask(task)">{{ t('admin.accountCheckin.edit') }}</button>
                     <button class="btn btn-secondary btn-sm text-red-600" :disabled="running.has(task.id)" @click="deleting = task">{{ t('admin.accountCheckin.remove') }}</button>
                   </div>
@@ -77,32 +77,37 @@
           <table class="w-full whitespace-nowrap text-left text-sm">
             <thead class="text-gray-500 dark:text-dark-400">
               <tr>
-                <th v-for="column in ['account', 'provider', 'day', 'status', 'credit', 'attempts', 'detail']" :key="column" class="px-3 py-2 font-medium">{{ t('admin.accountCheckin.' + column) }}</th>
+                <th v-for="column in ['taskName', 'provider', 'day', 'recordStatus', 'credit', 'actions']" :key="column" class="px-3 py-2 font-medium">{{ t('admin.accountCheckin.' + column) }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-              <tr v-for="record in history" :key="record.provider + ':' + record.account_id + ':' + record.day">
-                <td class="px-3 py-2">{{ record.name }}</td>
-                <td class="px-3 py-2">{{ providerLabel(record.provider) }}</td>
-                <td class="px-3 py-2">{{ record.day }}</td>
-                <td class="px-3 py-2"><span :class="statusClass(record.status)">{{ statusLabel(record.status) }}</span></td>
-                <td class="px-3 py-2">{{ record.credit }}</td>
-                <td class="px-3 py-2">{{ record.attempts }}</td>
-                <td class="px-3 py-2">{{ record.detail }}</td>
+              <tr v-for="record in history" :key="historyKey(record)" class="align-middle hover:bg-gray-50/60 dark:hover:bg-dark-800/40">
+                <td class="px-3 py-3">
+                  <div class="max-w-56 truncate font-medium text-gray-900 dark:text-white" :title="historyName(record)">{{ historyName(record) }}</div>
+                  <span class="mt-1 block text-xs text-gray-500">{{ t('admin.accountCheckin.memberCount', { count: record.members.length }) }}</span>
+                </td>
+                <td class="px-3 py-3">{{ providerLabel(record.provider) }}</td>
+                <td class="px-3 py-3 tabular-nums">{{ record.day }}</td>
+                <td class="px-3 py-3">
+                  <span :class="statusClass(groupStatus(record))">{{ statusLabel(groupStatus(record)) }}</span>
+                  <div class="mt-1 text-xs text-gray-500">{{ t('admin.accountCheckin.progress', { done: completedCount(record), total: record.members.length }) }}</div>
+                </td>
+                <td class="px-3 py-3 font-medium tabular-nums">{{ formatCredit(taskCredit(record)) }}</td>
+                <td class="px-3 py-3"><button class="btn btn-secondary btn-sm" @click="openHistoryDetails(record)">{{ t('admin.accountCheckin.viewDetails') }}</button></td>
               </tr>
-              <tr v-if="history.length === 0"><td colspan="7" class="py-6 text-center text-gray-500">{{ t('admin.accountCheckin.noRecords') }}</td></tr>
+              <tr v-if="history.length === 0"><td colspan="6" class="py-6 text-center text-gray-500">{{ t('admin.accountCheckin.noRecords') }}</td></tr>
             </tbody>
           </table>
         </div>
       </div>
     </div>
 
-    <BaseDialog :show="detailTask !== null" :title="t('admin.accountCheckin.taskDetails')" width="wide" @close="detailTaskId = null">
+    <BaseDialog :show="detailTask !== null" :title="t(selectedHistoryKey !== null ? 'admin.accountCheckin.recordDetails' : 'admin.accountCheckin.taskDetails')" width="wide" @close="closeDetails">
       <div v-if="detailTask" class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="min-w-0">
-            <h3 class="break-words text-base font-semibold text-gray-900 dark:text-white">{{ detailTask.name }}</h3>
-            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ providerLabel(detailTask.provider) }} · {{ detailTask.schedule_time }} {{ providerTimezone(detailTask.provider) }}</p>
+            <h3 class="break-words text-base font-semibold text-gray-900 dark:text-white">{{ 'day' in detailTask ? historyName(detailTask) : detailTask.name }}</h3>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ providerLabel(detailTask.provider) }} · {{ 'day' in detailTask ? detailTask.day : detailTask.schedule_time + ' ' + providerTimezone(detailTask.provider) }}</p>
           </div>
           <span :class="statusClass(groupStatus(detailTask))">{{ statusLabel(groupStatus(detailTask)) }}</span>
         </div>
@@ -119,6 +124,7 @@
                 <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.account') }}</th>
                 <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.status') }}</th>
                 <th class="px-3 py-2.5 text-right font-medium">{{ t('admin.accountCheckin.credit') }}</th>
+                <th v-if="selectedHistoryKey !== null" class="px-3 py-2.5 text-right font-medium">{{ t('admin.accountCheckin.attempts') }}</th>
                 <th class="px-3 py-2.5 font-medium">{{ t('admin.accountCheckin.detail') }}</th>
               </tr>
             </thead>
@@ -127,15 +133,16 @@
                 <td class="max-w-40 break-words px-3 py-2.5 font-medium text-gray-900 dark:text-white">{{ member.name }}</td>
                 <td class="whitespace-nowrap px-3 py-2.5"><span :class="statusClass(member.status)">{{ statusLabel(member.status) }}</span></td>
                 <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{{ member.credit > 0 ? '+' + formatCredit(member.credit) : '—' }}</td>
+                <td v-if="selectedHistoryKey !== null" class="px-3 py-2.5 text-right tabular-nums">{{ member.attempts ?? 0 }}</td>
                 <td class="min-w-28 max-w-72 break-words px-3 py-2.5 text-xs text-gray-500 dark:text-dark-400">{{ member.detail || '—' }}</td>
               </tr>
-              <tr v-if="detailTask.members.length === 0"><td colspan="4" class="py-6 text-center text-gray-500">{{ t('admin.accountCheckin.noAccounts') }}</td></tr>
+              <tr v-if="detailTask.members.length === 0"><td :colspan="selectedHistoryKey !== null ? 5 : 4" class="py-6 text-center text-gray-500">{{ t('admin.accountCheckin.noAccounts') }}</td></tr>
             </tbody>
           </table>
         </div>
       </div>
       <template #footer>
-        <button class="btn btn-secondary" @click="detailTaskId = null">{{ t('admin.accountCheckin.close') }}</button>
+        <button class="btn btn-secondary" @click="closeDetails">{{ t('admin.accountCheckin.close') }}</button>
       </template>
     </BaseDialog>
 
@@ -254,12 +261,12 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
-import { accountCheckinAPI, type CheckinPage, type CheckinTask, type CheckinTaskView, type CheckinRecord, type NotificationDelivery, type NotificationSettingsUpdate } from '@/api/admin/accountCheckin'
+import { accountCheckinAPI, type CheckinPage, type CheckinTask, type CheckinTaskView, type CheckinTaskRecord, type CheckinTaskMember, type NotificationDelivery, type NotificationSettingsUpdate } from '@/api/admin/accountCheckin'
 
 const { t, te } = useI18n()
 const app = useAppStore()
 const page = ref<CheckinPage>({ providers: [], accounts: [], tasks: [] })
-const history = ref<CheckinRecord[]>([])
+const history = ref<CheckinTaskRecord[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const running = reactive(new Set<number>())
@@ -268,7 +275,24 @@ const editing = ref(false)
 const accountSearch = ref('')
 const deleting = ref<CheckinTaskView | null>(null)
 const detailTaskId = ref<number | null>(null)
-const detailTask = computed(() => page.value.tasks.find(task => task.id === detailTaskId.value) ?? null)
+const selectedHistoryKey = ref<string | null>(null)
+const historyKey = (record: CheckinTaskRecord) => [record.provider, record.task_id, record.day].join(':')
+const historyName = (record: CheckinTaskRecord) => record.name || t('admin.accountCheckin.legacyRecords')
+const detailTask = computed(() => selectedHistoryKey.value !== null
+  ? history.value.find(record => historyKey(record) === selectedHistoryKey.value) ?? null
+  : page.value.tasks.find(task => task.id === detailTaskId.value) ?? null)
+function openTaskDetails(id: number) {
+  selectedHistoryKey.value = null
+  detailTaskId.value = id
+}
+function openHistoryDetails(record: CheckinTaskRecord) {
+  detailTaskId.value = null
+  selectedHistoryKey.value = historyKey(record)
+}
+function closeDetails() {
+  selectedHistoryKey.value = null
+  detailTaskId.value = null
+}
 const form = reactive<CheckinTask>({ id: 0, name: '', account_ids: [], provider: '', enabled: false, schedule_time: '08:00' })
 const columns = ['taskName', 'provider', 'schedule', 'status', 'credit', 'actions']
 const stats = computed(() => [
@@ -297,30 +321,30 @@ function toggleVisible() {
     ? form.account_ids.filter(id => !visible.has(id))
     : [...new Set([...form.account_ids, ...visible])]
 }
-function completedCount(task: CheckinTaskView) {
+function completedCount(task: { members: CheckinTaskMember[] }) {
   return task.members.filter(m => completedStatuses.includes(m.status)).length
 }
-function taskCredit(task: CheckinTaskView) {
+function taskCredit(task: { members: CheckinTaskMember[] }) {
   return task.members.reduce((n, member) => n + (member.credit || 0), 0)
 }
 const completedStatuses = ['success', 'already']
 const failureStatuses = ['failed', 'auth_required', 'not_eligible', 'event_ended', 'skipped']
 const formatCredit = (credit: number) => credit.toLocaleString(undefined, { maximumFractionDigits: 2 })
-function memberStats(task: CheckinTaskView) {
+function memberStats(task: { members: CheckinTaskMember[] }) {
   const done = completedCount(task)
   const failed = task.members.filter(m => failureStatuses.includes(m.status)).length
   return [
     { label: t('admin.accountCheckin.memberTotal'), value: task.members.length },
-    { label: t('admin.accountCheckin.todaySuccess'), value: done },
+    { label: t('admin.accountCheckin.checkedCount'), value: done },
     { label: t('admin.accountCheckin.failedCount'), value: failed },
-    { label: t('admin.accountCheckin.todayCredit'), value: formatCredit(taskCredit(task)) },
+    { label: t('admin.accountCheckin.credit'), value: formatCredit(taskCredit(task)) },
   ]
 }
-function sortedMembers(task: CheckinTaskView) {
+function sortedMembers(task: { members: CheckinTaskMember[] }) {
   const priority = (status: string) => failureStatuses.includes(status) ? 0 : completedStatuses.includes(status) ? 2 : 1
   return [...task.members].sort((a, b) => priority(a.status) - priority(b.status) || a.account_id - b.account_id)
 }
-function groupStatus(task: CheckinTaskView) {
+function groupStatus(task: { members: CheckinTaskMember[] }) {
   if (task.members.some(m => ['queued', 'running'].includes(m.status))) return 'running'
   if (task.members.length && completedCount(task) === task.members.length) return 'success'
   if (task.members.some(m => m.status === 'retry')) return 'retry'
@@ -329,7 +353,7 @@ function groupStatus(task: CheckinTaskView) {
   return 'pending'
 }
 function canRun(task: CheckinTaskView) {
-  return !task.members.some(m => ['running', 'queued'].includes(m.status)) && task.members.some(m => ['pending', 'retry'].includes(m.status))
+  return task.members.some(m => m.can_run === true)
 }
 const providerLabel = (id: string) => page.value.providers.find(p => p.id === id)?.label || id
 const providerTimezone = (id: string) => page.value.providers.find(p => p.id === id)?.timezone || ''
@@ -385,7 +409,7 @@ async function run(id: number) {
   running.add(id)
   try {
     const outcome = await accountCheckinAPI.run(id)
-    app.showSuccess(t('admin.accountCheckin.runQueued', { count: outcome.queued }))
+    app.showSuccess(outcome.queued > 0 ? t('admin.accountCheckin.runQueued', { count: outcome.queued }) : t('admin.accountCheckin.noRunnableAccounts'))
     await load()
   } catch (error) { fail(error) } finally { running.delete(id) }
 }

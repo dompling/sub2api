@@ -84,5 +84,12 @@ export default {
   "memberTotal": "Accounts",
   "failedCount": "Failed / skipped",
   "close": "Close",
-  "summaryHint": "A matching event triggers one complete summary, including successes, already checked in, failures, skipped accounts and credits."
+  "summaryHint": "A matching event triggers one complete summary, including successes, already checked in, failures, skipped accounts and credits.",
+  "recordStatus": "Check-in status",
+  "recordDetails": "Check-in record details",
+  "viewDetails": "View details",
+  "checkedCount": "Checked in",
+  "legacyRecords": "Legacy unassigned records",
+  "manualHint": "Run eligible accounts only. Failed or reauthorized accounts can be retried once per day after the existing cooldown. Successful, rate-limited and ended accounts are skipped.",
+  "noRunnableAccounts": "No accounts are currently eligible to run"
 }

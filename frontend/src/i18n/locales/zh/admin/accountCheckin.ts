@@ -84,5 +84,12 @@ export default {
   "memberTotal": "账号总数",
   "failedCount": "失败 / 跳过",
   "close": "关闭",
-  "summaryHint": "满足任一选中的事件时发送整组汇总，包含成功、已签、失败、跳过及积分。"
+  "summaryHint": "满足任一选中的事件时发送整组汇总，包含成功、已签、失败、跳过及积分。",
+  "recordStatus": "签到状态",
+  "recordDetails": "签到记录详情",
+  "viewDetails": "查看详情",
+  "checkedCount": "已签到",
+  "legacyRecords": "历史未归属任务",
+  "manualHint": "只执行可补签账号；失败或认证异常每天可补签一次，等待原有冷却结束。已签、限流和活动结束的账号不会重复请求。",
+  "noRunnableAccounts": "当前没有可执行的账号"
 }
