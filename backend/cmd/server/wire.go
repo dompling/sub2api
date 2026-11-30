@@ -124,6 +124,8 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
+	accountCheckin *service.AccountCheckinService,
+	notificationCenter *service.NotificationCenter,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
@@ -376,6 +378,18 @@ func provideCleanup(
 			{"OpenAIWSPool", func() error {
 				if openAIGateway != nil {
 					openAIGateway.CloseOpenAIWSPool()
+				}
+				return nil
+			}},
+			{"AccountCheckinService", func() error {
+				if accountCheckin != nil {
+					accountCheckin.Stop()
+				}
+				return nil
+			}},
+			{"NotificationCenter", func() error {
+				if notificationCenter != nil {
+					notificationCenter.Stop()
 				}
 				return nil
 			}},

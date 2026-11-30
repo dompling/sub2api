@@ -118,6 +118,7 @@ func RegisterAdminRoutes(
 
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
+		registerAccountCheckinRoutes(admin, h)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -953,4 +954,31 @@ func channelMonitorModeV2Guard(settingService *service.SettingService) gin.Handl
 		}
 		c.Next()
 	}
+}
+
+// Check-in tasks and notification destinations are managed by JWT administrators,
+// not by delegated API keys (even full-access keys).
+func registerAccountCheckinRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h.Admin.AccountCheckin == nil {
+		return
+	}
+	jwtOnly := func(c *gin.Context) {
+		if c.GetHeader("x-api-key") != "" {
+			c.AbortWithStatusJSON(403, gin.H{"message": "JWT administrator required"})
+			return
+		}
+		c.Next()
+	}
+	ch := h.Admin.AccountCheckin
+	group := admin.Group("/account-checkins", jwtOnly)
+	group.GET("", ch.List)
+	group.PUT("", ch.Save)
+	group.DELETE("/:id", ch.Delete)
+	group.POST("/:id/run", ch.Run)
+	group.GET("/history", ch.History)
+	notify := admin.Group("/notification-center", jwtOnly)
+	notify.GET("/settings", ch.GetNotificationSettings)
+	notify.PUT("/settings", ch.SaveNotificationSettings)
+	notify.POST("/test", ch.TestNotification)
+	notify.GET("/history", ch.NotificationHistory)
 }

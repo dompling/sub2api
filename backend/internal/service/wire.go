@@ -1053,6 +1053,8 @@ func ProvideAdminService(
 
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
+	ProvideNotificationCenter,
+	ProvideAccountCheckinService,
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,

@@ -1,0 +1,70 @@
+export default {
+  "title": "账号签到",
+  "description": "管理支持签到的供应商账号、定时任务及通知。",
+  "refresh": "刷新",
+  "notificationSettings": "通知设置",
+  "add": "添加签到",
+  "account": "账号",
+  "provider": "供应商",
+  "schedule": "签到时间",
+  "status": "今日状态",
+  "credit": "积分",
+  "actions": "操作",
+  "enabled": "已启用",
+  "disabled": "已停用",
+  "run": "立即签到",
+  "edit": "编辑",
+  "remove": "移除",
+  "loading": "加载中…",
+  "empty": "暂无签到任务，点击添加签到开始配置。",
+  "history": "签到记录",
+  "day": "日期 / 时间",
+  "attempts": "尝试次数",
+  "detail": "详情",
+  "noRecords": "暂无记录",
+  "chooseAccount": "选择已有账号",
+  "auto": "启用自动签到",
+  "scheduleHint": "每日按供应商时区签到；服务重启后补签。请仅配置本人获准使用的账号。",
+  "cancel": "取消",
+  "save": "保存",
+  "removeConfirm": "移除 {name} 的签到任务？历史记录将保留。",
+  "telegramHint": "统一通知渠道。测试发送使用已保存的配置。",
+  "tokenSaved": "已配置，留空保留原 Token",
+  "enterToken": "输入 Telegram Bot Token",
+  "clearToken": "清除已保存的 Token",
+  "events": "通知事件",
+  "successNotice": "签到成功通知",
+  "failureNotice": "签到失败或认证异常通知",
+  "testNotification": "发送测试通知",
+  "deliveryHistory": "通知记录",
+  "taskCount": "签到账号",
+  "todaySuccess": "今日已签到",
+  "todayCredit": "今日获得积分",
+  "error": "操作失败",
+  "saved": "保存成功",
+  "testQueued": "测试通知已入队，请刷新通知记录查看结果",
+  "states": {
+    "success": "签到成功",
+    "already": "今日已签",
+    "retry": "等待重试",
+    "failed": "失败",
+    "not_eligible": "不符合资格",
+    "event_ended": "活动结束",
+    "auth_required": "需要重新授权",
+    "running": "签到中",
+    "pending": "待执行",
+    "sending": "发送中",
+    "sent": "已发送"
+  },
+  "event": {
+    "account": {
+      "checkin": {
+        "success": "签到成功",
+        "failure": "签到失败"
+      }
+    },
+    "notification": {
+      "test": "测试通知"
+    }
+  }
+}
