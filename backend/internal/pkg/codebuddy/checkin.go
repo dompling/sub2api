@@ -11,17 +11,20 @@ import (
 
 // WorkBuddyCheckinResponse contains only the fields needed for check-in.
 // A missing business code must never be interpreted as success.
+const WorkBuddyCheckinUserAgent = "CLI/2.63.2 CodeBuddy/2.63.2"
+
 type WorkBuddyCheckinResponse struct {
 	Code *int `json:"code"`
 	Data struct {
 		Credit float64 `json:"credit"`
 	} `json:"data"`
-	Credit float64 `json:"credit"`
+	Credit  float64 `json:"credit"`
+	Message string  `json:"msg"`
 }
 
 // DailyCheckin uses the account's own OAuth session. The upstream endpoint is
 // private and may change; no device fingerprint or anti-abuse token is fabricated.
-func DailyCheckin(ctx context.Context, token, uid, domain, enterpriseID, proxyURL string) (int, WorkBuddyCheckinResponse, error) {
+func DailyCheckin(ctx context.Context, token, uid, domain, enterpriseID, deviceToken, proxyURL string) (int, WorkBuddyCheckinResponse, error) {
 	var result WorkBuddyCheckinResponse
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(uid) == "" {
 		return 0, result, errors.New("workbuddy check-in credentials unavailable")
@@ -43,7 +46,10 @@ func DailyCheckin(ctx context.Context, token, uid, domain, enterpriseID, proxyUR
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-User-Id", uid)
 	req.Header.Set("X-Domain", domain)
-	req.Header.Set("User-Agent", "Sub2API WorkBuddy check-in")
+	req.Header.Set("User-Agent", WorkBuddyCheckinUserAgent)
+	if deviceToken != "" {
+		req.Header.Set("X-Device-Token", deviceToken)
+	}
 	if enterpriseID != "" {
 		req.Header.Set("X-Enterprise-Id", enterpriseID)
 		req.Header.Set("X-Tenant-Id", enterpriseID)

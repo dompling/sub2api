@@ -3,6 +3,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"testing"
@@ -22,6 +23,7 @@ func TestWorkBuddyCheckinOutcome(t *testing.T) {
 		{"success", 200, new(int), nil, CheckinSuccess},
 		{"already_1001", 400, checkinTestCode(1001), nil, CheckinAlready},
 		{"already_10001", 400, checkinTestCode(10001), nil, CheckinAlready},
+		{"already_message", 400, nil, nil, CheckinFailed},
 		{"not_eligible", 400, checkinTestCode(1002), nil, CheckinNotEligible},
 		{"ended", 400, checkinTestCode(1003), nil, CheckinEnded},
 		{"unauthorized", 401, nil, nil, CheckinAuthRequired},
@@ -65,4 +67,17 @@ func TestWorkBuddyCheckinSupportsOnlyEligibleAccounts(t *testing.T) {
 	parent := int64(1)
 	other.ParentAccountID = &parent
 	require.False(t, p.Supports(&other))
+}
+
+func TestWorkBuddyCheckinAlreadyRecognizesProviderMessage(t *testing.T) {
+	body := codebuddy.WorkBuddyCheckinResponse{Message: "今日已签到"}
+	require.Equal(t, CheckinAlready, classifyWorkBuddyCheckin(400, body, nil).Status)
+	body.Message = "今日已领取"
+	require.Equal(t, CheckinAlready, classifyWorkBuddyCheckin(400, body, nil).Status)
+}
+
+func TestWorkBuddyJWTSubjectFallback(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"workbuddy-user"}`))
+	require.Equal(t, "workbuddy-user", workBuddyJWTSubject("header."+payload+".signature"))
+	require.Empty(t, workBuddyJWTSubject("not-a-jwt"))
 }

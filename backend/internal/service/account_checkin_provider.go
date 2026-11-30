@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
@@ -63,23 +67,27 @@ func (p *WorkBuddyCheckinProvider) Checkin(ctx context.Context, a *Account) Chec
 	if a.ProxyID != nil && a.Proxy == nil {
 		return CheckinOutcome{Status: CheckinFailed, Detail: "Configured proxy unavailable"}
 	}
-	uid := a.GetCredential("uid")
-	if uid == "" {
-		return CheckinOutcome{Status: CheckinAuthRequired, Detail: "Missing account uid; reauthorize"}
-	}
 	token, err := p.tokens.GetAccessToken(ctx, a)
 	if err != nil {
 		return CheckinOutcome{Status: CheckinAuthRequired, Detail: "Unable to obtain OAuth token; check authorization"}
+	}
+	uid := workBuddyAccountValue(a, "uid")
+	if uid == "" {
+		uid = workBuddyJWTSubject(token)
+	}
+	if uid == "" {
+		return CheckinOutcome{Status: CheckinAuthRequired, Detail: "Missing account uid; reauthorize"}
 	}
 	proxy := ""
 	if a.Proxy != nil {
 		proxy = a.Proxy.URL()
 	}
-	enterpriseID := a.GetCredential("enterprise_id")
-	if enterpriseID == "" {
-		enterpriseID = a.GetCredential("enterpriseId")
+	enterpriseID := workBuddyAccountValue(a, "enterpriseId", "enterprise_id")
+	deviceToken := workBuddyAccountValue(a, "deviceToken", "device_token")
+	if deviceToken == "" {
+		deviceToken = strings.TrimSpace(os.Getenv("WORKBUDDY_DEVICE_TOKEN"))
 	}
-	status, body, err := codebuddy.DailyCheckin(ctx, token, uid, a.GetCredential("domain"), enterpriseID, proxy)
+	status, body, err := codebuddy.DailyCheckin(ctx, token, uid, a.GetCredential("domain"), enterpriseID, deviceToken, proxy)
 	return classifyWorkBuddyCheckin(status, body, err)
 }
 
@@ -89,6 +97,9 @@ func classifyWorkBuddyCheckin(status int, body codebuddy.WorkBuddyCheckinRespons
 	}
 	if status == http.StatusForbidden {
 		return CheckinOutcome{Status: CheckinNotEligible, Detail: "Provider refused the request"}
+	}
+	if err == nil && (strings.Contains(body.Message, "已签") || strings.Contains(body.Message, "已领")) {
+		return CheckinOutcome{Status: CheckinAlready, Detail: "Already checked in today"}
 	}
 	if body.Code != nil && err == nil {
 		switch *body.Code {
@@ -115,4 +126,43 @@ func classifyWorkBuddyCheckin(status int, body codebuddy.WorkBuddyCheckinRespons
 		return CheckinOutcome{Status: CheckinRetry, Detail: "Temporary network or provider failure"}
 	}
 	return CheckinOutcome{Status: CheckinFailed, Detail: fmt.Sprintf("Unexpected check-in response (HTTP %d)", status)}
+}
+
+// workBuddyAccountValue reads optional account metadata from either the
+// provider credential map or the account's auxiliary metadata.
+func workBuddyAccountValue(a *Account, keys ...string) string {
+	if a == nil {
+		return ""
+	}
+	for _, key := range keys {
+		if value := strings.TrimSpace(a.GetCredential(key)); value != "" {
+			return value
+		}
+		if a.Extra != nil {
+			if value, ok := a.Extra[key].(string); ok && strings.TrimSpace(value) != "" {
+				return strings.TrimSpace(value)
+			}
+		}
+	}
+	return ""
+}
+
+// workBuddyJWTSubject mirrors the script's uid fallback. The token is still
+// sent unchanged for server-side signature validation; this only reads sub.
+func workBuddyJWTSubject(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return strings.TrimSpace(claims.Subject)
 }
