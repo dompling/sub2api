@@ -29,7 +29,6 @@ func TestProvideAccountTestServicePreservesKiroCodeBuddyAndAgentIdentityDependen
 	kiro := &KiroTokenProvider{}
 	codeBuddy := &CodeBuddyTokenProvider{}
 	gateway := &OpenAIGatewayService{}
-	leonardo := &LeonardoTokenProvider{}
 
 	svc := ProvideAccountTestService(
 		nil, nil, nil, kiro, nil, codeBuddy, nil, nil, nil, nil, gateway, nil, nil,
@@ -59,7 +58,7 @@ func TestProvideAdminServicePreservesCodeBuddyTokenProvider(t *testing.T) {
 	svc := ProvideAdminService(
 		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, codeBuddy,
+		nil, nil, nil, nil, nil, nil, nil, codeBuddy, nil,
 	)
 	impl, ok := svc.(*adminServiceImpl)
 	require.True(t, ok)
