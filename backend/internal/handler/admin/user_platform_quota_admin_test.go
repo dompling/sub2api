@@ -170,7 +170,7 @@ func TestUpdateUserPlatformQuotas_AllUnlimitedClearsRows(t *testing.T) {
 }
 
 func TestUpdateUserPlatformQuotas_CodeBuddyAndNewUpstreamPlatforms(t *testing.T) {
-	for _, platform := range []string{"codebuddy", "leonardo", "fish", "minimax", "opencode_go"} {
+	for _, platform := range []string{"codebuddy", "fish", "minimax", "opencode_go"} {
 		t.Run(platform, func(t *testing.T) {
 			repo := &upsertCapturingQuotaRepo{}
 			h := buildTestHandler(repo, &billingCacheStub{})
@@ -205,11 +205,15 @@ func TestUpdateUserPlatformQuotas_RejectsDuplicatePlatform(t *testing.T) {
 
 func TestUpdateUserPlatformQuotas_RejectsInvalidPlatform(t *testing.T) {
 	h := buildTestHandler(&upsertCapturingQuotaRepo{}, &billingCacheStub{})
-	body := `{"quotas":[{"platform":"unknown","daily_limit_usd":1}]}`
-	c, w := putReq(t, body)
-	h.UpdateUserPlatformQuotas(c)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d: %s", w.Code, w.Body.String())
+	for _, platform := range []string{"unknown", "leonardo"} {
+		t.Run(platform, func(t *testing.T) {
+			body := `{"quotas":[{"platform":"` + platform + `","daily_limit_usd":1}]}`
+			c, w := putReq(t, body)
+			h.UpdateUserPlatformQuotas(c)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("expected 400, got %d: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

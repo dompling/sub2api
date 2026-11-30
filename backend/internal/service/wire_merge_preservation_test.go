@@ -47,7 +47,7 @@ func TestProvideOpenAIGatewayServicePreservesCodeBuddyTokenProvider(t *testing.T
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, codeBuddy,
 		nil, nil, nil, nil, nil,
 	)
-	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+	t.Cleanup(svc.CloseOpenAIWSPool)
 
 	require.Same(t, codeBuddy, svc.codeBuddyTokenProvider)
 }
