@@ -158,3 +158,9 @@ func TestBuildKiroRelayModelsRequestUsesBaseURL(t *testing.T) {
 	require.Equal(t, "relay-key", req.Header.Get("x-api-key"))
 	require.Equal(t, "2023-06-01", req.Header.Get("anthropic-version"))
 }
+
+// kiroSyncPublicModelNames 把上游 modelId 展开成对外名。Claude 紧跟一行 -thinking。
+func kiroSyncPublicModelNames(ids []string) []string {
+	names, _ := kiroPublicCatalog(ids)
+	return names
+}

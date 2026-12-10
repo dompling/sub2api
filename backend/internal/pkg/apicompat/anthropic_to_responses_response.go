@@ -259,7 +259,7 @@ type AnthropicEventToResponsesState struct {
 	CurrentContent             []ResponsesContentPart // message
 	CurrentAnnotations         []ResponsesAnnotation  // current open output_text part
 	textPartOpen               bool
-	CurrentSummary             string                 // reasoning
+	CurrentSummary             string // reasoning
 	CurrentThinking            AnthropicContentBlock
 	PreserveThinkingSignatures bool
 	textAccumBuffer            *strings.Builder

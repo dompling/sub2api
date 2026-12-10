@@ -249,7 +249,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if freshAccount.ID != account.ID {
 		return nil, fmt.Errorf("%w: account identity mismatch", errOAuthRefreshAccountRereadFailed)
 	}
-	if !oauthRefreshAccountAllowed(ctx, freshAccount) && !(manualCodeBuddy && freshAccount.IsCodeBuddyOAuth()) {
+	if !oauthRefreshAccountAllowed(ctx, freshAccount) && (!manualCodeBuddy || !freshAccount.IsCodeBuddyOAuth()) {
 		if requestPath {
 			return nil, fmt.Errorf("%w: account is not active", errOAuthRefreshAccountStateChanged)
 		}

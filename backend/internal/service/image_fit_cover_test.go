@@ -181,16 +181,19 @@ func TestCenterCropSymmetricSplit(t *testing.T) {
 	for x := 0; x < 10; x++ {
 		img.SetRGBA(x, 0, color.RGBA{R: uint8(x), A: 255})
 	}
-	cropped := cropHorizontal(img, 3)
+	cropped, ok := cropHorizontal(img, 3).(*image.RGBA)
+	if !ok {
+		t.Fatal("expected RGBA crop")
+	}
 	b := cropped.Bounds()
 	if b.Dx() != 7 || b.Dy() != 1 {
 		t.Fatalf("bounds = %v, want 宽7高1", b)
 	}
 	// SubImage 共享像素：x=1..7 可见，左侧保留的是原 x=1（R=1），右侧到原 x=7（R=7）。
-	if got := cropped.At(b.Min.X, b.Min.Y).(color.RGBA).R; got != 1 {
+	if got := cropped.RGBAAt(b.Min.X, b.Min.Y).R; got != 1 {
 		t.Fatalf("左缘像素 R=%d, want 1（裁左1）", got)
 	}
-	if got := cropped.At(b.Max.X-1, b.Min.Y).(color.RGBA).R; got != 7 {
+	if got := cropped.RGBAAt(b.Max.X-1, b.Min.Y).R; got != 7 {
 		t.Fatalf("右缘像素 R=%d, want 7（裁右2）", got)
 	}
 }

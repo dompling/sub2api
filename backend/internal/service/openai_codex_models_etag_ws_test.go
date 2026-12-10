@@ -114,7 +114,8 @@ func runCodexMetadataWSTurn(t *testing.T, passthrough bool, groupID int64, upstr
 	}
 	_ = clientConn.Close(coderws.StatusNormalClosure, "done")
 	select {
-	case <-serverErrCh:
+	case exitErr := <-serverErrCh:
+		t.Logf("server exited after shutdown: %v", exitErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for the websocket session to end")
 	}

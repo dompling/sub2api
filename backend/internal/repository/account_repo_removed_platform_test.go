@@ -31,7 +31,9 @@ func TestKnownPlatformPredicateExcludesRemovedPlatform(t *testing.T) {
 	require.Contains(t, query, `"platform" IN`)
 	bound := make([]string, 0, len(args))
 	for _, arg := range args {
-		bound = append(bound, arg.(string))
+		name, ok := arg.(string)
+		require.True(t, ok)
+		bound = append(bound, name)
 	}
 	require.ElementsMatch(t, domain.ConcretePlatformIDs(), bound)
 	for _, removedPlatform := range removedPlatforms {

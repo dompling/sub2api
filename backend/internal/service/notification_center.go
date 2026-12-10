@@ -90,20 +90,20 @@ func (s *NotificationCenter) UpdateSettings(ctx context.Context, v NotificationS
 	token := strings.TrimSpace(v.TelegramToken)
 	chat := strings.TrimSpace(v.TelegramChatID)
 	if chat != "" && !telegramChatPattern.MatchString(chat) {
-		return errors.New("Invalid Telegram Chat ID")
+		return errors.New("invalid Telegram chat ID")
 	}
 	if v.ClearToken && token != "" {
-		return errors.New("Cannot replace and clear token together")
+		return errors.New("cannot replace and clear token together")
 	}
 	var ciphertext string
 	if token != "" {
 		if !telegramTokenPattern.MatchString(token) {
-			return errors.New("Invalid Telegram Bot Token")
+			return errors.New("invalid Telegram Bot Token")
 		}
 		var err error
 		ciphertext, err = s.encryptor.Encrypt(token)
 		if err != nil {
-			return errors.New("Unable to encrypt Telegram Bot Token")
+			return errors.New("unable to encrypt Telegram Bot Token")
 		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -119,7 +119,7 @@ func (s *NotificationCenter) UpdateSettings(ctx context.Context, v NotificationS
 		ciphertext = old
 	}
 	if v.TelegramEnabled && (ciphertext == "" || chat == "") {
-		return errors.New("Telegram Bot Token and Chat ID are required")
+		return errors.New("both Telegram bot token and chat ID are required")
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE notification_center_settings SET telegram_enabled=$1, telegram_token_ciphertext=$2, telegram_chat_id=$3, checkin_success=$4, checkin_failure=$5, revision=CASE WHEN telegram_enabled IS DISTINCT FROM $1 OR telegram_token_ciphertext IS DISTINCT FROM $2 OR telegram_chat_id IS DISTINCT FROM $3 THEN revision+1 ELSE revision END, updated_at=NOW() WHERE id=1", v.TelegramEnabled, ciphertext, chat, v.CheckinSuccess, v.CheckinFailure)
 	if err != nil {
@@ -145,7 +145,7 @@ func (s *NotificationCenter) Test(ctx context.Context) error {
 		return err
 	}
 	if !v.TelegramEnabled || !v.TelegramConfigured {
-		return errors.New("Enable and save Telegram settings first")
+		return errors.New("enable and save Telegram settings first")
 	}
 	return s.Enqueue(ctx, NotificationEvent{Type: notificationTest, Title: "Sub2API", Message: "Notification channel test"})
 }
@@ -228,14 +228,14 @@ func (s *NotificationCenter) sendTelegram(ctx context.Context, revision int64, m
 	var enabled bool
 	var cipher, chat string
 	if err := s.db.QueryRowContext(ctx, "SELECT telegram_enabled,telegram_token_ciphertext,telegram_chat_id FROM notification_center_settings WHERE id=1 AND revision=$1", revision).Scan(&enabled, &cipher, &chat); err != nil {
-		return errors.New("Notification settings unavailable")
+		return errors.New("notification settings unavailable")
 	}
 	if !enabled || cipher == "" || chat == "" {
-		return errors.New("Telegram channel disabled or incomplete")
+		return errors.New("notification channel disabled or incomplete")
 	}
 	token, err := s.encryptor.Decrypt(cipher)
 	if err != nil || !telegramTokenPattern.MatchString(token) {
-		return errors.New("Telegram Bot Token unavailable")
+		return errors.New("configured Telegram bot token unavailable")
 	}
 	// Use a fixed HTTPS endpoint, never follow redirects or log token-bearing URLs.
 	if r := []rune(message); len(r) > 3900 {
@@ -243,23 +243,23 @@ func (s *NotificationCenter) sendTelegram(ctx context.Context, revision int64, m
 	}
 	data, err := json.Marshal(map[string]string{"chat_id": chat, "text": message})
 	if err != nil {
-		return errors.New("Unable to encode notification")
+		return errors.New("unable to encode notification")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", bytes.NewReader(data))
 	if err != nil {
-		return errors.New("Unable to create Telegram request")
+		return errors.New("unable to create Telegram request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return errors.New("Telegram connection failed")
+		return errors.New("could not connect to Telegram")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var result struct {
 		OK bool `json:"ok"`
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil || resp.StatusCode != http.StatusOK || !result.OK {
-		return fmt.Errorf("Telegram delivery failed (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("could not deliver Telegram notification (HTTP %d)", resp.StatusCode)
 	}
 	return nil
 }

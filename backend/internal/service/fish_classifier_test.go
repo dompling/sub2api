@@ -586,7 +586,9 @@ func TestFishFailoverKeepsTheTighterBelowHint(t *testing.T) {
 				Fish: config.GatewayFishConfig{CreditAwareSchedulingEnabled: true},
 			}}}
 
-			svc.FishFailover(context.Background(), 7, "tok", &fishCreditsShortError{need: 800, balance: -1, cause: outOfCredits})
+			if svc.FishFailover(context.Background(), 7, "tok", &fishCreditsShortError{need: 800, balance: -1, cause: outOfCredits}) == nil {
+				t.Fatal("expected failover for insufficient credits")
+			}
 			if got := repo.extra[FishWalletBelowExtraKey]; got != tc.wantBelow {
 				t.Fatalf("written below hint = %v, want %v", got, tc.wantBelow)
 			}
