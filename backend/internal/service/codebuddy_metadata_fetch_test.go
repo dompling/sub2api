@@ -29,6 +29,9 @@ func TestCodeBuddyMetadataFetchUsesAcquiredTokenAndConfiguredEndpoint(t *testing
 			observations := make(chan [4]string, 4)
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
+				if _, present := r.Header["X-Refresh-Token"]; present {
+					t.Error("metadata request included a renewal header")
+				}
 				observations <- [4]string{r.Header.Get("Authorization"), r.Header.Get("X-User-Id"), r.URL.Host, r.URL.Path}
 				if r.Method == http.MethodConnect || scenario == "config_failed" {
 					w.WriteHeader(http.StatusServiceUnavailable)

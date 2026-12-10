@@ -14,7 +14,7 @@ import (
 	"github.com/imroc/req/v3"
 )
 
-type codebuddyOAuthClient struct{}
+type codebuddyOAuthClient struct{ refreshBaseURL string }
 
 // NewCodeBuddyOAuthClient 创建 CodeBuddy OAuth HTTP 客户端。
 func NewCodeBuddyOAuthClient() service.CodeBuddyOAuthClient {
@@ -184,22 +184,43 @@ func (c *codebuddyOAuthClient) RefreshToken(ctx context.Context, refreshToken, p
 		SetHeader("X-Domain", codebuddy.DefaultDomain).
 		SetHeader("X-Refresh-Token", refreshToken).
 		SetHeader("X-Auth-Refresh-Source", codebuddy.AuthSourcePlugin).
-		SetHeader("Authorization", "Bearer "+refreshToken).
-		SetHeader("User-Agent", c.userAgent()).
 		SetBody("{}").
-		Post(codebuddy.BuildAuthTokenRefreshURL(codebuddy.DefaultBaseURL))
+		Post(codebuddy.BuildAuthTokenRefreshURL(c.refreshBaseURL))
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_REFRESH_FAILED", "request failed: %v", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_REFRESH_FAILED", "renewal request failed")
 	}
-	data, err := c.decodeEnvelope(resp, "refresh token")
+	// Never interpolate upstream text: it can echo credentials or contain
+	// markers that the shared refresh service interprets as permanent failures.
+	if !resp.IsSuccessState() {
+		reason := "CODEBUDDY_REQUEST_FAILED"
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			reason = "CODEBUDDY_REFRESH_DENIED"
+		case http.StatusForbidden:
+			reason = "CODEBUDDY_REFRESH_FORBIDDEN"
+		case http.StatusTooManyRequests:
+			reason = "CODEBUDDY_REFRESH_RATE_LIMITED"
+		}
+		return nil, infraerrors.Newf(http.StatusBadGateway, reason, "renewal failed: upstream status %d", resp.StatusCode)
+	}
+	var env struct {
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Bytes(), &env); err != nil || env.Code == nil {
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_BAD_RESPONSE", "invalid renewal response")
+	}
+	if *env.Code != 0 {
+		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_API_ERROR", "renewal failed: upstream code %d", *env.Code)
+	}
+	token, err := codebuddy.DecodeRenewedToken(env.Data)
 	if err != nil {
-		return nil, err
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_BAD_REFRESH", err.Error())
 	}
-	var token codebuddy.TokenResponse
-	if err := json.Unmarshal(data, &token); err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_BAD_REFRESH", "decode refresh: %v", err)
-	}
-	return &token, nil
+	return token, nil
 }
 
 func createCodeBuddyReqClient(proxyURL string) (*req.Client, error) {

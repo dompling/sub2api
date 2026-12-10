@@ -74,19 +74,20 @@ type CodeBuddyExchangeStateInput struct {
 
 // CodeBuddyTokenInfo 是 CodeBuddy token 交换/刷新的结果（含账号与模型信息）。
 type CodeBuddyTokenInfo struct {
-	AccessToken   string                `json:"access_token"`
-	RefreshToken  string                `json:"refresh_token,omitempty"`
-	TokenType     string                `json:"token_type,omitempty"`
-	ExpiresIn     int64                 `json:"expires_in"`
-	ExpiresAt     int64                 `json:"expires_at"`
-	UID           string                `json:"uid,omitempty"`
-	Nickname      string                `json:"nickname,omitempty"`
-	UIN           string                `json:"uin,omitempty"`
-	PhoneNumber   string                `json:"phoneNumber,omitempty"`
-	EnabledModels []string              `json:"enabled_models,omitempty"`
-	ModelsMeta    []codebuddy.ModelInfo `json:"model_meta,omitempty"`
-	Domain        string                `json:"domain,omitempty"`
-	Scope         string                `json:"scope,omitempty"`
+	AccessToken      string                `json:"access_token"`
+	RefreshToken     string                `json:"refresh_token,omitempty"`
+	TokenType        string                `json:"token_type,omitempty"`
+	ExpiresIn        int64                 `json:"expires_in"`
+	ExpiresAt        int64                 `json:"expires_at"`
+	RefreshExpiresAt int64                 `json:"refresh_expires_at,omitempty"`
+	UID              string                `json:"uid,omitempty"`
+	Nickname         string                `json:"nickname,omitempty"`
+	UIN              string                `json:"uin,omitempty"`
+	PhoneNumber      string                `json:"phoneNumber,omitempty"`
+	EnabledModels    []string              `json:"enabled_models,omitempty"`
+	ModelsMeta       []codebuddy.ModelInfo `json:"model_meta,omitempty"`
+	Domain           string                `json:"domain,omitempty"`
+	Scope            string                `json:"scope,omitempty"`
 }
 
 // ExchangeState 用 state 换取 token，并依次拉取账号信息与可用模型配置。
@@ -121,6 +122,9 @@ func (s *CodeBuddyOAuthService) ExchangeState(ctx context.Context, input *CodeBu
 	tokenResp, err := s.oauthClient.FetchToken(ctx, state, proxyURL)
 	if err != nil {
 		return nil, err
+	}
+	if tokenResp == nil || codeBuddyBusinessToken(tokenResp.AccessToken, tokenResp.RefreshToken) == "" {
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_INVALID_ACCESS_TOKEN", "no usable access token in exchange response")
 	}
 	info := s.tokenInfoFromResponse(tokenResp)
 
@@ -157,8 +161,11 @@ func (s *CodeBuddyOAuthService) RefreshToken(ctx context.Context, refreshToken, 
 	if err != nil {
 		return nil, err
 	}
+	if tokenResp == nil || codeBuddyBusinessToken(tokenResp.AccessToken, tokenResp.RefreshToken) == "" || codeBuddyBusinessToken(tokenResp.AccessToken, refreshToken) == "" {
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_INVALID_ACCESS_TOKEN", "no usable access token in renewal response")
+	}
 	info := s.tokenInfoFromResponse(tokenResp)
-	if info.RefreshToken == "" {
+	if strings.TrimSpace(info.RefreshToken) == "" {
 		info.RefreshToken = refreshToken
 	}
 	return info, nil
@@ -171,6 +178,9 @@ func (s *CodeBuddyOAuthService) RefreshAccountToken(ctx context.Context, account
 	}
 	if account.Type != AccountTypeOAuth {
 		return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_INVALID_ACCOUNT_TYPE", "account is not an OAuth account")
+	}
+	if expiresAt := account.GetCredentialAsTime("refresh_expires_at"); expiresAt != nil && !time.Now().Before(*expiresAt) {
+		return nil, infraerrors.New(http.StatusUnauthorized, "CODEBUDDY_REFRESH_EXPIRED", "CodeBuddy refresh token expired; reauthorization required")
 	}
 	proxyURL, err := s.proxyURL(ctx, account.ProxyID)
 	if err != nil {
@@ -195,6 +205,9 @@ func (s *CodeBuddyOAuthService) BuildAccountCredentials(tokenInfo *CodeBuddyToke
 	}
 	if tokenInfo.RefreshToken != "" {
 		creds["refresh_token"] = tokenInfo.RefreshToken
+	}
+	if tokenInfo.RefreshExpiresAt > 0 {
+		creds["refresh_expires_at"] = time.Unix(tokenInfo.RefreshExpiresAt, 0).UTC().Format(time.RFC3339)
 	}
 	if tokenInfo.TokenType != "" {
 		creds["token_type"] = tokenInfo.TokenType
@@ -252,6 +265,15 @@ func (s *CodeBuddyOAuthService) tokenInfoFromResponse(tokenResp *codebuddy.Token
 		ExpiresAt:    now.Add(time.Duration(expiresIn) * time.Second).Unix(),
 		Domain:       tokenResp.Domain,
 		Scope:        tokenResp.Scope,
+	}
+	if tokenResp.ExpiresAt > 0 {
+		info.ExpiresAt = time.UnixMilli(tokenResp.ExpiresAt).Unix()
+		info.ExpiresIn = info.ExpiresAt - now.Unix()
+	}
+	if tokenResp.RefreshExpiresAt > 0 {
+		info.RefreshExpiresAt = time.UnixMilli(tokenResp.RefreshExpiresAt).Unix()
+	} else if tokenResp.RefreshExpiresIn > 0 && tokenResp.RefreshExpiresIn <= (1<<63-1)/int64(time.Second) {
+		info.RefreshExpiresAt = now.Add(time.Duration(tokenResp.RefreshExpiresIn) * time.Second).Unix()
 	}
 	if info.TokenType == "" {
 		info.TokenType = "Bearer"

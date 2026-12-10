@@ -1372,3 +1372,50 @@ func TestAntigravityProviderRefreshPolicy(t *testing.T) {
 	require.Equal(t, ProviderLockHeldUseExistingToken, p.OnLockHeld)
 	require.Equal(t, time.Duration(0), p.FailureTTL)
 }
+
+func TestCodeBuddyCanceledRotationAndStaleResponse(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		account := &Account{ID: 42, Status: StatusActive, Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "old-a", "refresh_token": "old-r"}}
+		repo := &tokenRefreshAccountRepo{respectReadContext: true}
+		repo.accountsByID = map[int64]*Account{42: account}
+		ctx, cancel := context.WithCancel(context.Background())
+		executor := &refreshAPIExecutorStub{needsRefresh: true, credentials: map[string]any{"access_token": "issued-a", "refresh_token": "issued-r"}, onRefresh: func() {
+			if stale {
+				account.Credentials = map[string]any{"access_token": "winner-a", "refresh_token": "winner-r"}
+			}
+			cancel()
+		}}
+		result, err := NewOAuthRefreshAPI(repo, nil).RefreshIfNeeded(ctx, account, executor, 0)
+		cancel()
+		require.NoError(t, err)
+		require.Equal(t, !stale, result.Refreshed)
+		if stale {
+			require.Nil(t, result.NewCredentials)
+			require.Equal(t, "winner-r", account.GetCodeBuddyRefreshToken())
+			require.Zero(t, repo.updateCredentialsCalls)
+		} else {
+			require.Equal(t, "issued-r", account.GetCodeBuddyRefreshToken())
+			require.NotZero(t, account.GetCredentialAsInt64("_token_version"))
+		}
+	}
+}
+
+func TestCodeBuddyManualRenewalRepairsInactiveCredentialsWithoutEnablingAccount(t *testing.T) {
+	account := &Account{ID: 42, Status: StatusError, Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "old-a", "refresh_token": "old-r"}}
+	repo := &tokenRefreshAccountRepo{}
+	repo.accountsByID = map[int64]*Account{42: account}
+	executor := &refreshAPIExecutorStub{needsRefresh: true, credentials: map[string]any{"access_token": "new-a", "refresh_token": "new-r"}}
+	api := NewOAuthRefreshAPI(repo, nil)
+	_, err := api.RefreshIfNeeded(withOAuthRefreshRequestPath(context.Background()), account, executor, 0)
+	require.ErrorIs(t, err, errOAuthRefreshAccountStateChanged)
+	require.Zero(t, executor.refreshCalls)
+	provider := NewCodeBuddyTokenProvider(repo, nil)
+	provider.SetRefreshAPI(api, executor)
+	admin := &adminServiceImpl{codeBuddyTokenProvider: provider}
+	updated, err := admin.RefreshCodeBuddyAccount(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, StatusError, updated.Status)
+	require.False(t, updated.Schedulable)
+	require.Equal(t, "new-r", updated.GetCodeBuddyRefreshToken())
+	require.Equal(t, 1, executor.refreshCalls)
+}

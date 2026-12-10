@@ -3,6 +3,9 @@ package codebuddy
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +49,9 @@ const (
 // 注意：CodeBuddy 接口返回的字段均为驼峰命名（如 accessToken / expiresIn / refreshToken），
 // 必须使用对应的 json tag 才能正确解析。
 type TokenResponse struct {
+	// Absolute server deadlines (Unix milliseconds) take precedence over relative seconds.
+	ExpiresAt        int64  `json:"expiresAt,omitempty"`
+	RefreshExpiresAt int64  `json:"refreshExpiresAt,omitempty"`
 	AccessToken      string `json:"accessToken,omitempty"`
 	ExpiresIn        int64  `json:"expiresIn,omitempty"`
 	RefreshExpiresIn int64  `json:"refreshExpiresIn,omitempty"`
@@ -56,6 +62,31 @@ type TokenResponse struct {
 	Domain string `json:"domain,omitempty"`
 	// Scope 是 /v2/plugin/auth/token 返回的授权范围。
 	Scope string `json:"scope,omitempty"`
+}
+
+// DecodeRenewedToken preserves server lifetimes in seconds. A missing access
+// lifetime uses the caller's legacy fallback; an explicit invalid lifetime must
+// not turn an expired credential into a fresh one.
+func DecodeRenewedToken(data []byte) (*TokenResponse, error) {
+	var wire struct {
+		TokenResponse
+		Expires json.RawMessage `json:"expiresIn"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil || strings.TrimSpace(wire.AccessToken) == "" {
+		return nil, errors.New("invalid renewal token data")
+	}
+	if wire.ExpiresAt < 0 || wire.RefreshExpiresAt < 0 {
+		return nil, errors.New("invalid renewal deadline")
+	}
+	if wire.Expires != nil && wire.ExpiresAt == 0 {
+		if err := json.Unmarshal(wire.Expires, &wire.ExpiresIn); err != nil || wire.ExpiresIn <= 0 || wire.ExpiresIn > math.MaxInt64/int64(time.Second) {
+			return nil, errors.New("invalid renewal access lifetime")
+		}
+	}
+	if wire.RefreshExpiresAt == 0 && (wire.RefreshExpiresIn < 0 || wire.RefreshExpiresIn > math.MaxInt64/int64(time.Second)) {
+		return nil, errors.New("invalid renewal refresh lifetime")
+	}
+	return &wire.TokenResponse, nil
 }
 
 // StateResult 表示 /v2/plugin/auth/state 的返回数据。

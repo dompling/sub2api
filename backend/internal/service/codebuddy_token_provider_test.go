@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -98,10 +99,10 @@ func TestCodeBuddyTokenProviderCallerCancellationDoesNotUnschedule(t *testing.T)
 }
 
 func TestCodeBuddyTokenProviderRefreshFailureStillUnschedules(t *testing.T) {
-	for _, refreshErr := range []error{errors.New("provider unavailable"), context.DeadlineExceeded} {
+	for _, refreshErr := range []error{errors.New("provider echoed refresh-token-test"), context.DeadlineExceeded} {
 		t.Run(refreshErr.Error(), func(t *testing.T) {
 			account := codeBuddyTokenAccountForTest()
-			repo := &tokenRefreshAccountRepo{}
+			repo := &codeBuddyFailureRepo{}
 			repo.accountsByID = map[int64]*Account{account.ID: account}
 			cache := &grokTokenCacheForProviderTest{lockResult: true}
 			provider := NewCodeBuddyTokenProvider(repo, cache)
@@ -109,6 +110,8 @@ func TestCodeBuddyTokenProviderRefreshFailureStillUnschedules(t *testing.T) {
 
 			token, err := provider.GetAccessToken(context.Background(), account)
 			require.ErrorIs(t, err, refreshErr)
+			require.NotContains(t, err.Error(), account.GetCodeBuddyRefreshToken())
+			require.NotContains(t, repo.lastTempUnschedReason, account.GetCodeBuddyRefreshToken())
 			require.Empty(t, token)
 			require.Equal(t, 1, repo.setTempUnschedCalls)
 			require.Zero(t, repo.setErrorCalls)
@@ -186,4 +189,63 @@ func TestCodeBuddyTokenProviderRejectsExpiredVersionedCredential(t *testing.T) {
 	require.Error(t, err)
 	require.Empty(t, token)
 	require.Empty(t, cache.setToken)
+}
+
+func TestCodeBuddyBusinessTokenRejectsRefreshCredential(t *testing.T) {
+	for _, stored := range []string{"", " refresh-token-test ", "valid-access"} {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = stored
+		account.Credentials["expires_at"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+		cache := &grokTokenCacheForProviderTest{token: "refresh-token-test"}
+		token, err := NewCodeBuddyTokenProvider(nil, cache).GetAccessToken(context.Background(), account)
+		if stored == "valid-access" {
+			require.NoError(t, err)
+			require.Equal(t, stored, token)
+			require.Equal(t, stored, cache.setToken)
+		} else {
+			require.Error(t, err)
+			require.Empty(t, token)
+			require.Empty(t, cache.setToken)
+			require.NotContains(t, err.Error(), "refresh-token-test")
+			require.False(t, NewCodeBuddyQuotaFetcher().CanFetch(account))
+			_, err = NewCodeBuddyQuotaFetcher().FetchQuota(context.Background(), account, "")
+			require.ErrorContains(t, err, "missing access token")
+		}
+	}
+}
+
+type codeBuddyFailureRepo struct {
+	tokenRefreshAccountRepo
+}
+
+func (r *codeBuddyFailureRepo) matches(id int64, creds map[string]any, proxy *int64) bool {
+	a := r.accountsByID[id]
+	return a != nil && a.IsCodeBuddyOAuth() && a.IsActive() && reflect.DeepEqual(creds, a.Credentials) && reflect.DeepEqual(proxy, a.ProxyID)
+}
+
+func (r *codeBuddyFailureRepo) SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged(ctx context.Context, id int64, credentials map[string]any, proxy *int64, reason string) (bool, error) {
+	if !r.matches(id, credentials, proxy) {
+		return false, nil
+	}
+	return true, r.SetError(ctx, id, reason)
+}
+func (r *codeBuddyFailureRepo) SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx context.Context, id int64, credentials map[string]any, proxy *int64, until time.Time, reason string) (bool, error) {
+	if !r.matches(id, credentials, proxy) {
+		return false, nil
+	}
+	return true, r.SetTempUnschedulable(ctx, id, until, reason)
+}
+
+func TestCodeBuddyTokenProviderLateFailureSkipsReauthorizedAccount(t *testing.T) {
+	attempted := codeBuddyTokenAccountForTest()
+	current := snapshotOAuthRefreshAccount(attempted)
+	current.Credentials["refresh_token"] = "replacement-refresh"
+	repo := &codeBuddyFailureRepo{}
+	repo.accountsByID = map[int64]*Account{current.ID: current}
+	provider := NewCodeBuddyTokenProvider(repo, nil)
+	for _, message := range []string{"provider unavailable", "invalid_grant"} {
+		provider.markTempUnschedulable(attempted, errors.New(message))
+	}
+	require.Zero(t, repo.setErrorCalls)
+	require.Zero(t, repo.setTempUnschedCalls)
 }

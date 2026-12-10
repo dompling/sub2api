@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 const (
@@ -54,6 +52,12 @@ func (p *CodeBuddyTokenProvider) SetTempUnschedCache(cache TempUnschedCache) {
 	p.tempUnschedCache = cache
 }
 
+// Keep upstream response text out of business errors while preserving error classification.
+type codeBuddyRequestRefreshError struct{ cause error }
+
+func (codeBuddyRequestRefreshError) Error() string   { return "codebuddy access token refresh failed" }
+func (e codeBuddyRequestRefreshError) Unwrap() error { return e.cause }
+
 func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Account) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -65,13 +69,15 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 		return "", errors.New("not a codebuddy oauth account")
 	}
 
+	originalRefresh := account.GetCodeBuddyRefreshToken()
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	cacheKey := CodeBuddyTokenCacheKey(account)
 	if p.tokenCache != nil {
-		if token, err := p.tokenCache.GetAccessToken(ctx, cacheKey); err == nil && strings.TrimSpace(token) != "" {
+		if token, err := p.tokenCache.GetAccessToken(ctx, cacheKey); err == nil {
+			token = codeBuddyBusinessToken(token, originalRefresh)
 			// A different token can be a newer rotation than this account snapshot.
 			// The same expired credential must not become valid just by caching it.
-			if token != account.GetCodeBuddyAccessToken() || (expiresAt != nil && time.Now().Before(*expiresAt)) {
+			if token != "" && (token != account.GetCodeBuddyAccessToken() || (expiresAt != nil && time.Now().Before(*expiresAt))) {
 				return token, nil
 			}
 		}
@@ -96,11 +102,13 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 				return "", ctxErr
 			}
 			if errors.Is(err, errOAuthRefreshAccountStateChanged) {
-				return "", err
+				return "", errOAuthRefreshAccountStateChanged
 			}
-			p.markTempUnschedulable(account, err)
+			if result != nil && result.Account != nil {
+				p.markTempUnschedulable(result.Account, err)
+			}
 			if p.refreshPolicy.OnRefreshError == ProviderRefreshErrorReturn {
-				return "", err
+				return "", codeBuddyRequestRefreshError{cause: err}
 			}
 		} else if result != nil && result.LockHeld {
 			if expiresAt == nil || !time.Now().Before(*expiresAt) {
@@ -115,7 +123,7 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 		return "", err
 	}
 
-	accessToken := account.GetCodeBuddyAccessToken()
+	accessToken := codeBuddyBusinessToken(account.GetCodeBuddyAccessToken(), originalRefresh)
 	if strings.TrimSpace(accessToken) == "" {
 		return "", errors.New("access_token not found in credentials")
 	}
@@ -132,7 +140,7 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 			if !latestAccount.IsCodeBuddyOAuth() || !latestAccount.IsActive() {
 				return "", errOAuthRefreshAccountStateChanged
 			}
-			accessToken = latestAccount.GetCodeBuddyAccessToken()
+			accessToken = codeBuddyBusinessToken(latestAccount.GetCodeBuddyAccessToken(), originalRefresh)
 			if strings.TrimSpace(accessToken) == "" {
 				return "", errors.New("access_token not found after version check")
 			}
@@ -159,24 +167,25 @@ func (p *CodeBuddyTokenProvider) markTempUnschedulable(account *Account, refresh
 	if p == nil || p.accountRepo == nil || account == nil {
 		return
 	}
+	writes, ok := conditionalRefreshFailureWrites(p.accountRepo, account)
+	if !ok {
+		return
+	}
 	now := time.Now()
 	until := now.Add(tokenRefreshTempUnschedDuration)
-	redactedErr := "unknown error"
-	if refreshErr != nil {
-		redactedErr = logredact.RedactText(refreshErr.Error())
-	}
 	if isNonRetryableRefreshError(refreshErr) {
-		if err := p.accountRepo.SetError(context.Background(), account.ID, "codebuddy token refresh failed (non-retryable): "+redactedErr); err != nil {
+		if _, err := writes.setError(context.Background(), account.ID, account.Credentials, account.ProxyID, "codebuddy token refresh failed (non-retryable)"); err != nil {
 			slog.Warn(codeBuddyTokenProviderLogComponent+".set_error_status_failed", "account_id", account.ID, "error", err)
 		}
 		return
 	}
-	reason := "codebuddy token refresh failed on request path: " + redactedErr
+	reason := "codebuddy token refresh failed on request path"
 	bgCtx := context.Background()
-	if err := p.accountRepo.SetTempUnschedulable(bgCtx, account.ID, until, reason); err != nil {
+	applied, err := writes.setCooldown(bgCtx, account.ID, account.Credentials, account.ProxyID, until, reason)
+	if err != nil {
 		slog.Warn(codeBuddyTokenProviderLogComponent+".set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
 	}
-	if p.tempUnschedCache != nil {
+	if applied && p.tempUnschedCache != nil {
 		state := &TempUnschedState{
 			UntilUnix:       until.Unix(),
 			TriggeredAtUnix: now.Unix(),

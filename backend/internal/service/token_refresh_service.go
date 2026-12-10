@@ -53,6 +53,29 @@ type GrokOAuthRefreshMutationRepository interface {
 	SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, until time.Time, reason string) (bool, error)
 }
 
+type codeBuddyOAuthRefreshMutationRepository interface {
+	SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged(ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, errorMsg string) (bool, error)
+	SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, until time.Time, reason string) (bool, error)
+}
+
+type refreshFailureWrites struct {
+	setError    func(context.Context, int64, map[string]any, *int64, string) (bool, error)
+	setCooldown func(context.Context, int64, map[string]any, *int64, time.Time, string) (bool, error)
+}
+
+func conditionalRefreshFailureWrites(repo AccountRepository, account *Account) (refreshFailureWrites, bool) {
+	if account.IsCodeBuddyOAuth() {
+		if r, ok := repo.(codeBuddyOAuthRefreshMutationRepository); ok {
+			return refreshFailureWrites{r.SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged, r.SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentialsUnchanged}, true
+		}
+	} else if account.IsGrokOAuth() {
+		if r, ok := repo.(GrokOAuthRefreshMutationRepository); ok {
+			return refreshFailureWrites{r.SetGrokOAuthRefreshErrorIfCredentialsUnchanged, r.SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnchanged}, true
+		}
+	}
+	return refreshFailureWrites{}, false
+}
+
 // TokenRefreshService OAuth token自动刷新服务
 // 定期检查并刷新即将过期的token
 type TokenRefreshService struct {
@@ -907,15 +930,21 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				releaseRate, err = acquireRate(attemptCtx)
 			}
 			if err == nil {
+				err = checkCodeBuddyRotationRepository(s.accountRepo, account)
+			}
+			if err == nil {
 				newCredentials, err = refresher.Refresh(attemptCtx, account)
+				if err != nil && attemptedAccount.IsCodeBuddyOAuth() {
+					account = attemptedAccount
+				}
 			}
 			if releaseRate != nil {
 				releaseRate()
 			}
 			attemptTimedOut := errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-			if err == nil && hasOpenAIRefreshCredentials(attemptedAccount, newCredentials) {
+			if err == nil && requiresRotationPersistence(attemptedAccount, newCredentials) {
 				var durableAccount *Account
-				durableAccount, credentialsPersisted, err = persistOpenAIRefreshCredentials(attemptCtx, s.accountRepo, attemptedAccount, newCredentials)
+				durableAccount, credentialsPersisted, err = persistRotatedCredentials(attemptCtx, s.accountRepo, attemptedAccount, newCredentials)
 				if err == nil {
 					account = durableAccount
 					if !credentialsPersisted {
@@ -1003,22 +1032,22 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		// 不可重试错误（invalid_grant/invalid_client 等）直接标记 error 状态并返回
 		if isNonRetryableRefreshError(err) {
 			errorMsg := "Token refresh failed (non-retryable): " + logredact.RedactText(err.Error())
-			isGrokOAuth := account.IsGrokOAuth()
+			guardFailure := account.IsGrokOAuth() || account.IsCodeBuddyOAuth()
 			// Grok 走条件置错，可能因凭据已变而跳过，通知推迟到确认落库之后。
-			if !isGrokOAuth {
+			if !guardFailure {
 				s.notifyAccountSchedulingBlocked(account, time.Time{}, "token_refresh_non_retryable")
 			}
 			s.clearAntigravityForceTokenRefresh(ctx, account, "non_retryable")
 			persistentlyBlocked := false
 			var setErr error
-			if isGrokOAuth {
-				conditionalRepo, ok := s.accountRepo.(GrokOAuthRefreshMutationRepository)
+			if guardFailure {
+				conditionalRepo, ok := conditionalRefreshFailureWrites(s.accountRepo, account)
 				if !ok {
 					return &providerConfigurationRefreshError{
-						err: errors.New("grok OAuth conditional refresh mutation repository is not configured"),
+						err: errors.New("OAuth conditional refresh mutation repository is not configured"),
 					}
 				} else {
-					persistentlyBlocked, setErr = conditionalRepo.SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
+					persistentlyBlocked, setErr = conditionalRepo.setError(
 						ctx,
 						account.ID,
 						account.Credentials,
@@ -1026,7 +1055,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 						errorMsg,
 					)
 					if setErr == nil && !persistentlyBlocked {
-						slog.Info("token_refresh.grok_error_status_skipped_stale_credentials", "account_id", account.ID)
+						slog.Info("token_refresh.error_status_skipped_stale_credentials", "account_id", account.ID)
 						return errRefreshSkipped
 					}
 				}
@@ -1039,16 +1068,16 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 					"account_id", account.ID,
 					"error", setErr,
 				)
-				if isGrokOAuth {
+				if guardFailure {
 					return &providerCycleContainmentRefreshError{
-						err: fmt.Errorf("failed to conditionally persist Grok OAuth refresh failure: %w", setErr),
+						err: fmt.Errorf("failed to conditionally persist OAuth refresh failure: %w", setErr),
 					}
 				}
-			} else if isGrokOAuth && persistentlyBlocked {
+			} else if guardFailure && persistentlyBlocked {
 				s.notifyAccountSchedulingBlocked(account, time.Time{}, "token_refresh_non_retryable")
 			}
 			cacheInvalidationFailed := false
-			if account.Type == AccountTypeOAuth && (!isGrokOAuth || persistentlyBlocked) {
+			if account.Type == AccountTypeOAuth && (!guardFailure || persistentlyBlocked) {
 				if s.cacheInvalidator == nil {
 					cacheInvalidationFailed = true
 				} else if invalidateErr := s.cacheInvalidator.InvalidateToken(ctx, account); invalidateErr != nil {
@@ -1106,14 +1135,14 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 	if lastErr != nil {
 		reason += ": " + logredact.RedactText(lastErr.Error())
 	}
-	if account.IsGrokOAuth() {
-		conditionalRepo, ok := s.accountRepo.(GrokOAuthRefreshMutationRepository)
+	if account.IsGrokOAuth() || account.IsCodeBuddyOAuth() {
+		conditionalRepo, ok := conditionalRefreshFailureWrites(s.accountRepo, account)
 		if !ok {
 			return &providerConfigurationRefreshError{
-				err: errors.New("grok OAuth conditional refresh mutation repository is not configured"),
+				err: errors.New("OAuth conditional refresh mutation repository is not configured"),
 			}
 		}
-		applied, setErr := conditionalRepo.SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
+		applied, setErr := conditionalRepo.setCooldown(
 			ctx,
 			account.ID,
 			account.Credentials,
@@ -1127,10 +1156,10 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				"error", setErr,
 			)
 			return &providerCycleContainmentRefreshError{
-				err: fmt.Errorf("failed to conditionally persist Grok OAuth refresh cooldown: %w", setErr),
+				err: fmt.Errorf("failed to conditionally persist OAuth refresh cooldown: %w", setErr),
 			}
 		} else if !applied {
-			slog.Info("token_refresh.grok_temp_unschedulable_skipped_stale_credentials", "account_id", account.ID)
+			slog.Info("token_refresh.temp_unschedulable_skipped_stale_credentials", "account_id", account.ID)
 			return errRefreshSkipped
 		} else {
 			s.notifyAccountSchedulingBlocked(account, until, "token_refresh_retry_exhausted")
@@ -1430,6 +1459,10 @@ func isSharedProviderRefreshError(err error) bool {
 func isNonRetryableRefreshError(err error) bool {
 	if err == nil {
 		return false
+	}
+	switch infraerrors.Reason(err) {
+	case "CODEBUDDY_REFRESH_DENIED", "CODEBUDDY_REFRESH_EXPIRED":
+		return true
 	}
 	var kiroInvalidGrant *kiropkg.RefreshTokenInvalidError
 	if errors.As(err, &kiroInvalidGrant) {

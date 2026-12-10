@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -960,6 +961,10 @@ func TestIsNonRetryableRefreshError(t *testing.T) {
 		expected bool
 	}{
 		{name: "nil_error", err: nil, expected: false},
+		{name: "CodeBuddy denial", err: infraerrors.New(502, "CODEBUDDY_REFRESH_DENIED", "renewal denied"), expected: true},
+		{name: "CodeBuddy expiry", err: infraerrors.New(400, "CODEBUDDY_REFRESH_EXPIRED", "expired"), expected: true},
+		{name: "CodeBuddy edge forbidden", err: infraerrors.New(502, "CODEBUDDY_REFRESH_FORBIDDEN", "forbidden")},
+		{name: "CodeBuddy rate limited", err: infraerrors.New(502, "CODEBUDDY_REFRESH_RATE_LIMITED", "limited")},
 		{name: "network_error", err: errors.New("network timeout"), expected: false},
 		{name: "invalid_grant", err: errors.New("invalid_grant"), expected: true},
 		{name: "invalid_client", err: errors.New("invalid_client"), expected: true},
@@ -1778,4 +1783,15 @@ func TestPathA_DBUpdateFailed(t *testing.T) {
 	require.ErrorIs(t, err, errOAuthRefreshCredentialPersist)
 	require.Equal(t, 1, repo.updateCalls)  // DB 更新被尝试
 	require.Equal(t, 0, invalidator.calls) // DB 失败时不应触发缓存失效
+}
+
+func (r *tokenRefreshAccountRepo) UpdateCodeBuddyOAuthCredentialsIfUnchanged(ctx context.Context, id int64, expected map[string]any, proxy *int64, credentials map[string]any) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	a := r.accountsByID[id]
+	if a == nil || !a.IsCodeBuddyOAuth() || !reflect.DeepEqual(expected, a.Credentials) || !reflect.DeepEqual(proxy, a.ProxyID) {
+		return false, nil
+	}
+	return true, r.UpdateCredentials(ctx, id, credentials)
 }

@@ -39,11 +39,15 @@ type OpenAIOAuthRefreshSuccessRepository interface {
 	UpdateOpenAIOAuthCredentialsIfUnchanged(ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, credentials map[string]any) (bool, error)
 }
 
+type CodeBuddyOAuthRefreshSuccessRepository interface {
+	UpdateCodeBuddyOAuthCredentialsIfUnchanged(ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, credentials map[string]any) (bool, error)
+}
+
 const (
 	defaultRefreshLockTTL                   = 60 * time.Second
 	defaultRefreshLockReleaseTimeout        = 2 * time.Second
 	defaultRefreshPostPersistCleanupTimeout = 2 * time.Second
-	defaultOpenAIRefreshPersistTimeout      = 10 * time.Second
+	defaultRotationPersistTimeout           = 10 * time.Second
 	// Repository snapshot propagation uses its own detached timeout after CAS.
 	defaultRefreshRepositorySyncTimeout = 2 * time.Second
 )
@@ -189,6 +193,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		return nil, errors.New("oauth refresh executor is nil")
 	}
 	requestPath := isOAuthRefreshRequestPath(ctx)
+	_, manualCodeBuddy := executor.(manualCodeBuddyRenewal)
 	cacheKey := executor.CacheKey(account)
 
 	// 0. 获取进程内互斥锁（防止同一进程内的并发刷新竞争）
@@ -213,12 +218,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			defer api.releaseRefreshLock(ctx, cacheKey)
-			if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+			if (account.Platform == PlatformOpenAI || account.Platform == PlatformCodeBuddy) && account.Type == AccountTypeOAuth {
 				// Reserve lease time for the irreversible rotation's detached save,
 				// cache invalidation and lock release, including request-path calls.
-				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
+				budget := api.lockTTL - defaultRotationPersistTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
 				if budget <= 0 {
-					return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
+					return nil, &providerConfigurationRefreshError{err: fmt.Errorf("%s OAuth refresh lock lease is too short for credential persistence", account.Platform)}
 				}
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, budget)
@@ -244,7 +249,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if freshAccount.ID != account.ID {
 		return nil, fmt.Errorf("%w: account identity mismatch", errOAuthRefreshAccountRereadFailed)
 	}
-	if !freshAccount.IsActive() {
+	if !freshAccount.IsActive() && !(manualCodeBuddy && freshAccount.IsCodeBuddyOAuth()) {
 		if requestPath {
 			return nil, fmt.Errorf("%w: account is not active", errOAuthRefreshAccountStateChanged)
 		}
@@ -273,12 +278,15 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	}
 
 	// 4. 执行平台特定刷新逻辑
+	if err := checkCodeBuddyRotationRepository(api.accountRepo, freshAccount); err != nil {
+		return nil, err
+	}
 	attemptedAccount := snapshotOAuthRefreshAccount(freshAccount)
 	newCredentials, refreshErr := executor.Refresh(ctx, freshAccount)
-	if refreshErr == nil && hasOpenAIRefreshCredentials(attemptedAccount, newCredentials) {
+	if refreshErr == nil && requiresRotationPersistence(attemptedAccount, newCredentials) {
 		// The upstream rotation is irreversible. Cancellation of optional
 		// enrichment must not discard its result or cause an old-token retry.
-		durableAccount, applied, persistErr := persistOpenAIRefreshCredentials(ctx, api.accountRepo, attemptedAccount, newCredentials)
+		durableAccount, applied, persistErr := persistRotatedCredentials(ctx, api.accountRepo, attemptedAccount, newCredentials)
 		if applied && api.tokenCache != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshPostPersistCleanupTimeout)
 			defer cancel()
@@ -289,9 +297,15 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		if persistErr != nil {
 			return nil, persistErr
 		}
+		if requestPath && attemptedAccount.IsCodeBuddyOAuth() && (!durableAccount.IsCodeBuddyOAuth() || (!manualCodeBuddy && !durableAccount.IsActive())) {
+			return nil, errOAuthRefreshAccountStateChanged
+		}
 		result := &OAuthRefreshResult{Refreshed: applied, Account: durableAccount}
 		if applied {
 			result.NewCredentials = newCredentials
+			if attemptedAccount.IsCodeBuddyOAuth() {
+				result.NewCredentials = durableAccount.Credentials
+			}
 		}
 		return result, nil
 	}
@@ -301,6 +315,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		return nil, ctxErr
 	}
 	if refreshErr != nil {
+		if requestPath && attemptedAccount.IsCodeBuddyOAuth() {
+			current, readErr := api.accountRepo.GetByID(ctx, attemptedAccount.ID)
+			if readErr != nil || current == nil || current.ID != attemptedAccount.ID || !current.IsCodeBuddyOAuth() || (!manualCodeBuddy && !current.IsActive()) || !reflect.DeepEqual(current.Credentials, attemptedAccount.Credentials) || !reflect.DeepEqual(current.ProxyID, attemptedAccount.ProxyID) {
+				return nil, errOAuthRefreshAccountStateChanged
+			}
+		}
 		// 竞争恢复：invalid_grant 可能是另一个 worker 已消费了旧 refresh_token
 		// 重新读取 DB，如果 refresh_token 已更新则说明是竞争，返回成功
 		if isInvalidGrantError(refreshErr) {
@@ -411,7 +431,19 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	}, nil
 }
 
-func hasOpenAIRefreshCredentials(account *Account, credentials map[string]any) bool {
+func checkCodeBuddyRotationRepository(repo AccountRepository, account *Account) error {
+	if account.IsCodeBuddyOAuth() {
+		if _, ok := repo.(CodeBuddyOAuthRefreshSuccessRepository); !ok {
+			return &providerConfigurationRefreshError{err: errors.New("CodeBuddy OAuth refresh CAS repository is not configured")}
+		}
+	}
+	return nil
+}
+
+func requiresRotationPersistence(account *Account, credentials map[string]any) bool {
+	if account != nil && account.IsCodeBuddyOAuth() {
+		return true // never fall through to an unconditional credential update
+	}
 	if account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth ||
 		account.IsCredentialShadow() || account.IsOpenAIPersonalAccessToken() {
 		return false
@@ -421,18 +453,34 @@ func hasOpenAIRefreshCredentials(account *Account, credentials map[string]any) b
 	return strings.TrimSpace(accessToken) != "" && strings.TrimSpace(refreshToken) != ""
 }
 
-func persistOpenAIRefreshCredentials(parent context.Context, repo AccountRepository, attempted *Account, credentials map[string]any) (*Account, bool, error) {
-	conditionalRepo, ok := repo.(OpenAIOAuthRefreshSuccessRepository)
-	if !ok {
-		return nil, false, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh success CAS repository is not configured")}
+func persistRotatedCredentials(parent context.Context, repo AccountRepository, attempted *Account, credentials map[string]any) (*Account, bool, error) {
+	var update func(context.Context, int64, map[string]any, *int64, map[string]any) (bool, error)
+	if attempted.IsCodeBuddyOAuth() {
+		access, _ := credentials["access_token"].(string)
+		refresh, _ := credentials["refresh_token"].(string)
+		if codeBuddyBusinessToken(access, refresh) == "" || codeBuddyBusinessToken(access, attempted.GetCodeBuddyRefreshToken()) == "" || strings.TrimSpace(refresh) == "" {
+			return nil, false, &providerCycleContainmentRefreshError{err: errors.New("CodeBuddy refresh returned no access token")}
+		}
+		if conditional, ok := repo.(CodeBuddyOAuthRefreshSuccessRepository); ok {
+			update = conditional.UpdateCodeBuddyOAuthCredentialsIfUnchanged
+		}
+	} else if conditional, ok := repo.(OpenAIOAuthRefreshSuccessRepository); ok {
+		update = conditional.UpdateOpenAIOAuthCredentialsIfUnchanged
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), defaultOpenAIRefreshPersistTimeout)
+	if update == nil {
+		return nil, false, &providerConfigurationRefreshError{err: fmt.Errorf("%s OAuth refresh success CAS repository is not configured", attempted.Platform)}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), defaultRotationPersistTimeout)
 	defer cancel()
-	credentials["_token_version"] = time.Now().UnixMilli()
+	version := time.Now().UnixMilli()
+	if previous := attempted.GetCredentialAsInt64("_token_version"); attempted.IsCodeBuddyOAuth() && previous >= version {
+		version = previous + 1
+	}
+	credentials["_token_version"] = version
 	expected := attempted
 	replacement := credentials
 	for saveAttempt := 0; saveAttempt < 3; saveAttempt++ {
-		applied, err := conditionalRepo.UpdateOpenAIOAuthCredentialsIfUnchanged(ctx, attempted.ID, expected.Credentials, expected.ProxyID, replacement)
+		applied, err := update(ctx, attempted.ID, expected.Credentials, expected.ProxyID, replacement)
 		if err != nil {
 			return nil, false, &providerCycleContainmentRefreshError{err: fmt.Errorf("%w: %v", errOAuthRefreshCredentialPersist, err)}
 		}
@@ -440,12 +488,12 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		// snapshot; an administrator may have changed the account while we waited.
 		current, err := repo.GetByID(ctx, attempted.ID)
 		if err != nil || current == nil || current.ID != attempted.ID {
-			return nil, applied, &providerCycleContainmentRefreshError{err: fmt.Errorf("%w: durable account unavailable after OpenAI refresh", errOAuthRefreshCredentialPersist)}
+			return nil, applied, &providerCycleContainmentRefreshError{err: fmt.Errorf("%w: durable account unavailable after %s refresh", errOAuthRefreshCredentialPersist, attempted.Platform)}
 		}
 		if applied {
 			return current, true, nil
 		}
-		if current.Platform != PlatformOpenAI || current.Type != AccountTypeOAuth ||
+		if attempted.IsCodeBuddyOAuth() || current.Platform != PlatformOpenAI || current.Type != AccountTypeOAuth ||
 			current.IsCredentialShadow() || current.IsOpenAIPersonalAccessToken() ||
 			current.GetCredential("refresh_token") != attempted.GetCredential("refresh_token") ||
 			current.GetCredential("access_token") != attempted.GetCredential("access_token") ||
@@ -532,6 +580,32 @@ func (api *OAuthRefreshAPI) tryRecoverFromRefreshRace(ctx context.Context, usedA
 		return reReadAccount, true
 	}
 	return nil, false
+}
+
+// Manual CodeBuddy renewals share the same locks and persistence path as automatic
+// renewals. A concurrent credential edit invalidates the administrator's snapshot.
+type manualCodeBuddyRenewal struct {
+	OAuthRefreshExecutor
+	expected *Account
+}
+
+func (m manualCodeBuddyRenewal) NeedsRefresh(current *Account, _ time.Duration) bool {
+	return reflect.DeepEqual(current.Credentials, m.expected.Credentials) && reflect.DeepEqual(current.ProxyID, m.expected.ProxyID)
+}
+
+func (s *adminServiceImpl) RefreshCodeBuddyAccount(ctx context.Context, account *Account) (*Account, error) {
+	provider, ok := s.codeBuddyTokenProvider.(*CodeBuddyTokenProvider)
+	if !ok || provider == nil || provider.refreshAPI == nil || provider.executor == nil {
+		return nil, errors.New("CodeBuddy refresh service unavailable")
+	}
+	result, err := provider.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(ctx), account, manualCodeBuddyRenewal{provider.executor, snapshotOAuthRefreshAccount(account)}, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Refreshed {
+		return nil, errOAuthRefreshAccountStateChanged
+	}
+	return result.Account, nil
 }
 
 // MergeCredentials 将旧 credentials 中不存在于新 map 的字段保留到新 map 中

@@ -49,8 +49,15 @@ func (r *CodeBuddyTokenRefresher) Refresh(ctx context.Context, account *Account)
 	if err != nil {
 		return nil, err
 	}
+	if tokenInfo == nil || strings.TrimSpace(tokenInfo.AccessToken) == "" {
+		return nil, errors.New("codebuddy refresh response missing access token")
+	}
 	newCredentials := r.codeBuddyOAuthService.BuildAccountCredentials(tokenInfo)
 	newCredentials = MergeCredentials(account.Credentials, newCredentials)
+	// An expiry belonging to the consumed token does not describe its replacement.
+	if tokenInfo.RefreshToken != "" && tokenInfo.RefreshToken != account.GetCodeBuddyRefreshToken() && tokenInfo.RefreshExpiresAt == 0 {
+		delete(newCredentials, "refresh_expires_at")
+	}
 	if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
 		newCredentials["base_url"] = baseURL
 	}

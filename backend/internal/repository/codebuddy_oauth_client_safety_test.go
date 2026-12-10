@@ -1,12 +1,16 @@
 package repository
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,8 +28,7 @@ func TestCodeBuddyOAuthClientDoesNotRedirectCredentials(t *testing.T) {
 
 	client, err := createCodeBuddyReqClient("")
 	require.NoError(t, err)
-	resp, err := client.R().SetHeader("Authorization", "Bearer synthetic-refresh-token").
-		SetHeader("X-Refresh-Token", "synthetic-refresh-token").Get(source.URL)
+	resp, err := client.R().SetHeader("X-Refresh-Token", "synthetic-refresh-token").SetBody("{}").Post(source.URL)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
 	require.Zero(t, calls.Load())
@@ -37,6 +40,64 @@ func TestCodeBuddyOAuthClientDoesNotRedirectCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestCodeBuddyRenewalWire(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "POST", r.Method)
+		assert.Equal(t, "/v2/plugin/auth/token/refresh", r.URL.RequestURI())
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		assert.Equal(t, "www.codebuddy.cn", r.Header.Get("X-Domain"))
+		assert.Equal(t, "plugin", r.Header.Get("X-Auth-Refresh-Source"))
+		assert.Equal(t, "synthetic-old", r.Header.Get("X-Refresh-Token"))
+		assert.Empty(t, r.Header.Values("Authorization"))
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, "{}", string(body))
+		_, _ = io.WriteString(w, `{"code":0,"data":{"accessToken":"synthetic-access","refreshToken":"synthetic-new","expiresAt":1900000000123,"refreshExpiresAt":1910000000456,"expiresIn":0,"refreshExpiresIn":31}}`)
+	}))
+	defer server.Close()
+	c := codebuddyOAuthClient{refreshBaseURL: server.URL}
+	token, err := c.RefreshToken(context.Background(), "synthetic-old", "")
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-new", token.RefreshToken)
+	require.Equal(t, "synthetic-access", token.AccessToken)
+	require.EqualValues(t, 1900000000123, token.ExpiresAt)
+	require.EqualValues(t, 1910000000456, token.RefreshExpiresAt)
+	require.EqualValues(t, 31, token.RefreshExpiresIn)
+}
+
+func TestCodeBuddyRenewalErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body, reason string
+	}{
+		{"denied", 401, "synthetic-secret", "CODEBUDDY_REFRESH_DENIED"},
+		{"edge forbidden", 403, "synthetic-secret", "CODEBUDDY_REFRESH_FORBIDDEN"},
+		{"limited", 429, "invalid_grant synthetic-secret", "CODEBUDDY_REFRESH_RATE_LIMITED"},
+		{"upstream", 503, "invalid_grant synthetic-secret", "CODEBUDDY_REQUEST_FAILED"},
+		{"api", 200, `{"code":7,"msg":"invalid_grant synthetic-secret"}`, "CODEBUDDY_API_ERROR"},
+		{"missing code", 200, `{"data":{"accessToken":"synthetic-secret"}}`, "CODEBUDDY_BAD_RESPONSE"},
+		{"missing access", 200, `{"code":0,"data":null}`, "CODEBUDDY_BAD_REFRESH"},
+		{"expired", 200, `{"code":0,"data":{"accessToken":"synthetic-secret","expiresIn":0}}`, "CODEBUDDY_BAD_REFRESH"},
+		{"overflow", 200, `{"code":0,"data":{"accessToken":"synthetic-secret","expiresIn":9223372036854775807}}`, "CODEBUDDY_BAD_REFRESH"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			c := codebuddyOAuthClient{refreshBaseURL: server.URL}
+			token, err := c.RefreshToken(context.Background(), "synthetic-secret", "")
+			require.Nil(t, token)
+			require.Error(t, err)
+			require.Equal(t, tc.reason, infraerrors.Reason(err))
+			require.NotContains(t, err.Error(), "invalid_grant")
+			require.NotContains(t, err.Error(), "synthetic-secret")
+		})
+	}
 }
 
 func TestCodeBuddyOAuthClientRedactsInvalidProxy(t *testing.T) {
