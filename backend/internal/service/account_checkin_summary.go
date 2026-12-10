@@ -17,9 +17,9 @@ const checkinSkipped = "skipped"
 const checkinMemberStatusSQL = `CASE
 	WHEN r.status IN ('success','already','failed','auth_required','not_eligible','event_ended') THEN r.status
 	WHEN r.status='running' AND r.next_attempt_at>NOW() THEN r.status
-	WHEN a.deleted_at IS NOT NULL THEN 'skipped'
+	WHEN a.deleted_at IS NOT NULL OR a.platform IS DISTINCT FROM $4 OR a.parent_account_id IS NOT NULL OR a.type IS DISTINCT FROM 'oauth' THEN 'skipped'
 	WHEN m.manual_requested_day=$2::date THEN COALESCE(r.status,'queued')
-	WHEN a.status IS DISTINCT FROM $3 OR a.platform IS DISTINCT FROM $4 OR a.parent_account_id IS NOT NULL THEN 'skipped'
+	WHEN a.status IS DISTINCT FROM $3 THEN 'skipped'
 	ELSE COALESCE(r.status,'pending') END`
 
 type checkinSummaryMember struct {

@@ -53,9 +53,22 @@ func (*WorkBuddyCheckinProvider) Location() *time.Location {
 	// script's activity dates; verify it against the live provider.
 	return time.FixedZone("Asia/Shanghai", 8*60*60)
 }
+
+// Only a claimed administrator request may use credentials of an inactive
+// primary CodeBuddy account. Bind the exception to the claimed account ID.
+type manualWorkBuddyCheckinKey struct{}
+
+func oauthRefreshAccountAllowed(ctx context.Context, a *Account) bool {
+	id, ok := ctx.Value(manualWorkBuddyCheckinKey{}).(int64)
+	if !ok {
+		return a != nil && a.IsActive()
+	}
+	return a != nil && a.ID == id && a.IsCodeBuddyOAuth() && a.ParentAccountID == nil
+}
+
 func (*WorkBuddyCheckinProvider) Supports(a *Account) bool {
 	return a != nil && a.Platform == PlatformCodeBuddy && a.Type == AccountTypeOAuth &&
-		a.ParentAccountID == nil && a.IsActive()
+		a.ParentAccountID == nil
 }
 func (p *WorkBuddyCheckinProvider) Checkin(ctx context.Context, a *Account) CheckinOutcome {
 	if !p.Supports(a) {

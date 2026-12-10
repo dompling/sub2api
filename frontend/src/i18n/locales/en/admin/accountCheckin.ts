@@ -77,6 +77,7 @@ export default {
   "searchAccounts": "Search account name or ID",
   "selectAll": "Select all visible",
   "noAccounts": "No available accounts",
+  "retainedMembers": "Retained members (not available to add)",
   "membersHint": "An account can belong to only one check-in task. Accounts in other tasks are hidden.",
   "progress": "{done} / {total} checked in",
   "runQueued": "Queued check-ins for {count} accounts. See execution status.",

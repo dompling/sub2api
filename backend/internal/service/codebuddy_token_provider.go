@@ -137,7 +137,7 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 			return "", err
 		}
 		if isStale && latestAccount != nil {
-			if !latestAccount.IsCodeBuddyOAuth() || !latestAccount.IsActive() {
+			if !latestAccount.IsCodeBuddyOAuth() || !oauthRefreshAccountAllowed(ctx, latestAccount) {
 				return "", errOAuthRefreshAccountStateChanged
 			}
 			accessToken = codeBuddyBusinessToken(latestAccount.GetCodeBuddyAccessToken(), originalRefresh)

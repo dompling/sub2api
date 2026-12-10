@@ -249,7 +249,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if freshAccount.ID != account.ID {
 		return nil, fmt.Errorf("%w: account identity mismatch", errOAuthRefreshAccountRereadFailed)
 	}
-	if !freshAccount.IsActive() && !(manualCodeBuddy && freshAccount.IsCodeBuddyOAuth()) {
+	if !oauthRefreshAccountAllowed(ctx, freshAccount) && !(manualCodeBuddy && freshAccount.IsCodeBuddyOAuth()) {
 		if requestPath {
 			return nil, fmt.Errorf("%w: account is not active", errOAuthRefreshAccountStateChanged)
 		}
@@ -297,7 +297,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		if persistErr != nil {
 			return nil, persistErr
 		}
-		if requestPath && attemptedAccount.IsCodeBuddyOAuth() && (!durableAccount.IsCodeBuddyOAuth() || (!manualCodeBuddy && !durableAccount.IsActive())) {
+		if requestPath && attemptedAccount.IsCodeBuddyOAuth() && (!durableAccount.IsCodeBuddyOAuth() || (!manualCodeBuddy && !oauthRefreshAccountAllowed(ctx, durableAccount))) {
 			return nil, errOAuthRefreshAccountStateChanged
 		}
 		result := &OAuthRefreshResult{Refreshed: applied, Account: durableAccount}
@@ -317,7 +317,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if refreshErr != nil {
 		if requestPath && attemptedAccount.IsCodeBuddyOAuth() {
 			current, readErr := api.accountRepo.GetByID(ctx, attemptedAccount.ID)
-			if readErr != nil || current == nil || current.ID != attemptedAccount.ID || !current.IsCodeBuddyOAuth() || (!manualCodeBuddy && !current.IsActive()) || !reflect.DeepEqual(current.Credentials, attemptedAccount.Credentials) || !reflect.DeepEqual(current.ProxyID, attemptedAccount.ProxyID) {
+			if readErr != nil || current == nil || current.ID != attemptedAccount.ID || !current.IsCodeBuddyOAuth() || (!manualCodeBuddy && !oauthRefreshAccountAllowed(ctx, current)) || !reflect.DeepEqual(current.Credentials, attemptedAccount.Credentials) || !reflect.DeepEqual(current.ProxyID, attemptedAccount.ProxyID) {
 				return nil, errOAuthRefreshAccountStateChanged
 			}
 		}

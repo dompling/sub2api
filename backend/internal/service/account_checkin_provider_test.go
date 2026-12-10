@@ -62,7 +62,7 @@ func TestWorkBuddyCheckinSupportsOnlyEligibleAccounts(t *testing.T) {
 	require.False(t, p.Supports(&other))
 	other = valid
 	other.Status = "disabled"
-	require.False(t, p.Supports(&other))
+	require.True(t, p.Supports(&other))
 	other = valid
 	parent := int64(1)
 	other.ParentAccountID = &parent

@@ -40,6 +40,7 @@ export interface CheckinTaskView extends CheckinTask {
 
 export interface CheckinQueued {
   queued: number
+  reason?: string
 }
 
 export interface CheckinPage {

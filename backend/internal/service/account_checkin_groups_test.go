@@ -98,7 +98,7 @@ func TestAccountCheckinGroupList(t *testing.T) {
 func TestAccountCheckinGroupManualQueue(t *testing.T) {
 	s, mock := checkinGroupService(t)
 	mock.ExpectQuery("SELECT provider FROM account_checkin_task_groups").WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"provider"}).AddRow("workbuddy"))
-	mock.ExpectQuery("WITH eligible AS").WithArgs(int64(42), sqlmock.AnyArg(), "workbuddy", StatusActive, PlatformCodeBuddy, AccountTypeOAuth, checkinMaxAttempts).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	mock.ExpectQuery("WITH eligible AS").WithArgs(int64(42), sqlmock.AnyArg(), "workbuddy", PlatformCodeBuddy, AccountTypeOAuth, checkinMaxAttempts).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
 	out, err := s.RunManual(context.Background(), 42)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), out.Queued)
@@ -111,7 +111,7 @@ func TestAccountCheckinGroupManualQueue(t *testing.T) {
 }
 func TestAccountCheckinGroupDuplicateClaimDoesNotExecute(t *testing.T) {
 	s, mock := checkinGroupService(t)
-	mock.ExpectQuery("INSERT INTO account_checkin_results").WithArgs(int64(42), int64(7), "2026-11-30", "workbuddy", "08:00", checkinMaxAttempts, StatusActive, PlatformCodeBuddy).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("INSERT INTO account_checkin_results").WithArgs(int64(42), int64(7), "2026-11-30", "workbuddy", "08:00", checkinMaxAttempts, StatusActive, PlatformCodeBuddy, AccountTypeOAuth).WillReturnError(sql.ErrNoRows)
 	require.NoError(t, s.run(context.Background(), checkinMember{TaskID: 42, AccountID: 7, Provider: "workbuddy"}, "2026-11-30", "08:00"))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -151,10 +151,12 @@ func TestAccountCheckinHistoryGroupsCompleteTaskDays(t *testing.T) {
 func TestAccountCheckinManualQueueNoEligibleAccounts(t *testing.T) {
 	s, mock := checkinGroupService(t)
 	mock.ExpectQuery("SELECT provider FROM account_checkin_task_groups").WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"provider"}).AddRow("workbuddy"))
-	mock.ExpectQuery("WITH eligible AS").WithArgs(int64(42), sqlmock.AnyArg(), "workbuddy", StatusActive, PlatformCodeBuddy, AccountTypeOAuth, checkinMaxAttempts).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("WITH eligible AS").WithArgs(int64(42), sqlmock.AnyArg(), "workbuddy", PlatformCodeBuddy, AccountTypeOAuth, checkinMaxAttempts).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT COALESCE\\(string_agg").WillReturnRows(sqlmock.NewRows([]string{"reason"}).AddRow("Check-in already queued"))
 	out, err := s.RunManual(context.Background(), 42)
 	require.NoError(t, err)
 	require.Zero(t, out.Queued)
+	require.Equal(t, "Check-in already queued", out.Reason)
 	select {
 	case <-s.wake:
 		t.Fatal("no eligible accounts must not wake scheduler")
@@ -178,7 +180,7 @@ func TestAccountCheckinExtraManualAttemptDoesNotRestartAutoRetries(t *testing.T)
 	p := &checkinManualRetryProvider{AccountCheckinProvider: s.providers["workbuddy"]}
 	s.providers["workbuddy"] = p
 	day := "2026-11-30"
-	mock.ExpectQuery("INSERT INTO account_checkin_results").WithArgs(int64(42), int64(7), day, "workbuddy", "08:00", checkinMaxAttempts, StatusActive, PlatformCodeBuddy).WillReturnRows(sqlmock.NewRows([]string{"attempts", "manual_retry_used"}).AddRow(2, true))
+	mock.ExpectQuery("INSERT INTO account_checkin_results").WithArgs(int64(42), int64(7), day, "workbuddy", "08:00", checkinMaxAttempts, StatusActive, PlatformCodeBuddy, AccountTypeOAuth).WillReturnRows(sqlmock.NewRows([]string{"attempts", "manual_retry_used", "manual"}).AddRow(2, true, true))
 	mock.ExpectExec("UPDATE account_checkin_results SET status").WithArgs(int64(7), "workbuddy", day, 2, CheckinFailed, float64(0), "Temporary provider failure").WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, s.run(context.Background(), checkinMember{TaskID: 42, AccountID: 7, Provider: "workbuddy"}, day, "08:00"))
 	require.Equal(t, 1, p.calls)

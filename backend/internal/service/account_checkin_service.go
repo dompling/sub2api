@@ -57,7 +57,8 @@ type checkinMember struct {
 	Provider  string
 }
 type CheckinQueued struct {
-	Queued int64 `json:"queued"`
+	Queued int64  `json:"queued"`
+	Reason string `json:"reason,omitempty"`
 }
 type CheckinPage struct {
 	Providers []CheckinProviderInfo  `json:"providers"`
@@ -110,6 +111,12 @@ func (s *AccountCheckinService) providerIDs() []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// Existing members may be retained even when they are no longer selectable.
+func checkinAccountSelectable(p AccountCheckinProvider, a *Account) bool {
+	return a != nil && a.IsActive() && p.Supports(a)
+}
+
 func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {
 	page := CheckinPage{Providers: []CheckinProviderInfo{}, Accounts: []CheckinAccountOption{}, Tasks: []CheckinTaskView{}}
 	for _, id := range s.providerIDs() {
@@ -121,7 +128,7 @@ func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {
 		}
 		for i := range accounts {
 			a := &accounts[i]
-			if p.Supports(a) {
+			if checkinAccountSelectable(p, a) {
 				page.Accounts = append(page.Accounts, CheckinAccountOption{ID: a.ID, Name: a.Name, Provider: id})
 			}
 		}
@@ -148,7 +155,7 @@ func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {
 		}
 		rows, err = s.db.QueryContext(ctx, `SELECT g.id,m.account_id,a.name,
 			`+checkinMemberStatusSQL+`,COALESCE(r.credit,0),COALESCE(r.detail,''),
-			COALESCE(a.deleted_at IS NULL AND a.status=$3 AND a.platform=$4 AND a.parent_account_id IS NULL AND a.type=$6
+			COALESCE(a.deleted_at IS NULL AND a.platform=$4 AND a.parent_account_id IS NULL AND a.type=$6
 			AND ((m.manual_requested_day IS DISTINCT FROM $2::date AND (r.account_id IS NULL OR r.status='retry'))
 			OR (`+checkinManualRetrySQL+` AND r.attempts<=$5)),FALSE)
 			FROM account_checkin_task_members m JOIN account_checkin_task_groups g ON g.id=m.task_id
@@ -219,7 +226,7 @@ func (s *AccountCheckinService) Save(ctx context.Context, t CheckinTask) (Checki
 	eligible := make(map[int64]bool, len(t.AccountIDs))
 	for _, id := range t.AccountIDs {
 		a, err := s.accounts.GetByID(ctx, id)
-		eligible[id] = err == nil && p.Supports(a)
+		eligible[id] = err == nil && checkinAccountSelectable(p, a)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -358,11 +365,11 @@ func (s *AccountCheckinService) RunManual(ctx context.Context, id int64) (Checki
 		JOIN account_checkin_task_groups g ON g.id=m.task_id
 		JOIN accounts a ON a.id=m.account_id
 		WHERE g.id=$1 AND g.provider=$3 AND a.deleted_at IS NULL
-		AND a.status=$4 AND a.platform=$5 AND a.parent_account_id IS NULL AND a.type=$6
+		AND a.platform=$4 AND a.parent_account_id IS NULL AND a.type=$5
 	), retried AS (
 		UPDATE account_checkin_results r SET status='retry',manual_retry_used=TRUE,updated_at=NOW()
 		FROM eligible e WHERE r.account_id=e.account_id AND r.provider=$3 AND r.checkin_day=$2::date
-		AND `+checkinManualRetrySQL+` AND r.attempts<=$7
+		AND `+checkinManualRetrySQL+` AND r.attempts<=$6
 		RETURNING r.account_id
 	), queued AS (
 		UPDATE account_checkin_task_members m SET manual_requested_day=$2::date
@@ -373,15 +380,29 @@ func (s *AccountCheckinService) RunManual(ctx context.Context, id int64) (Checki
 			AND r.provider=$3 AND r.checkin_day=$2::date AND r.status<>'retry')))
 		RETURNING m.account_id
 	)
-	SELECT COUNT(*) FROM queued`, id, day, provider, StatusActive, p.Platform(), AccountTypeOAuth, checkinMaxAttempts).Scan(&n)
+	SELECT COUNT(*) FROM queued`, id, day, provider, p.Platform(), AccountTypeOAuth, checkinMaxAttempts).Scan(&n)
 	if err != nil {
 		return CheckinQueued{}, err
 	}
-	if n > 0 {
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+	if n == 0 {
+		// Read after the queue statement so a concurrent winning click is visible.
+		var reason string
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(string_agg(DISTINCT reason, '; ' ORDER BY reason), 'No task members') FROM (
+			SELECT CASE
+			WHEN a.deleted_at IS NOT NULL OR a.platform<>$4 OR a.parent_account_id IS NOT NULL OR a.type<>$5 THEN 'Account unavailable for check-in'
+			WHEN r.status='running' THEN 'Check-in is running'
+			WHEN r.status='retry' THEN 'Retry already scheduled'
+			WHEN r.status IS NOT NULL THEN concat_ws(': ',r.status,NULLIF(r.detail,''))
+			WHEN m.manual_requested_day=$2::date THEN 'Check-in already queued'
+			ELSE 'Task membership changed' END AS reason
+			FROM account_checkin_task_members m JOIN accounts a ON a.id=m.account_id
+			LEFT JOIN account_checkin_results r ON r.account_id=m.account_id AND r.provider=$3 AND r.checkin_day=$2::date
+			WHERE m.task_id=$1) reasons`, id, day, provider, p.Platform(), AccountTypeOAuth).Scan(&reason)
+		return CheckinQueued{Reason: reason}, err
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
 	}
 	return CheckinQueued{Queued: n}, nil
 }
@@ -391,15 +412,16 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 		return errors.New("unsupported check-in provider")
 	}
 	var attempts int
-	var manualRetry bool
+	var manualRetry, manual bool
 	err := s.db.QueryRowContext(ctx, `INSERT INTO account_checkin_results(account_id,provider,checkin_day,account_name,status,next_attempt_at,task_id,task_name)
 		SELECT a.id,g.provider,$3::date,a.name,'running',NOW()+INTERVAL '2 minutes',g.id,g.name
 		FROM account_checkin_task_members m JOIN account_checkin_task_groups g ON g.id=m.task_id JOIN accounts a ON a.id=m.account_id
 		WHERE m.task_id=$1 AND m.account_id=$2 AND g.provider=$4 AND a.deleted_at IS NULL
-		AND (m.manual_requested_day=$3::date OR (g.enabled AND g.schedule_time<=$5 AND a.status=$7 AND a.platform=$8 AND a.parent_account_id IS NULL))
+		AND a.platform=$8 AND a.parent_account_id IS NULL AND a.type=$9
+		AND (m.manual_requested_day=$3::date OR (g.enabled AND g.schedule_time<=$5 AND a.status=$7))
 		ON CONFLICT(account_id,provider,checkin_day) DO UPDATE SET status='running',attempts=account_checkin_results.attempts+1,next_attempt_at=NOW()+INTERVAL '2 minutes',updated_at=NOW()
 		WHERE (account_checkin_results.status='retry' OR (account_checkin_results.status='running' AND NOT account_checkin_results.manual_retry_used)) AND account_checkin_results.next_attempt_at<=NOW()
-		AND account_checkin_results.attempts<$6+CASE WHEN account_checkin_results.manual_retry_used THEN 1 ELSE 0 END RETURNING attempts,manual_retry_used`, t.TaskID, t.AccountID, day, t.Provider, clock, checkinMaxAttempts, StatusActive, p.Platform()).Scan(&attempts, &manualRetry)
+		AND account_checkin_results.attempts<$6+CASE WHEN account_checkin_results.manual_retry_used THEN 1 ELSE 0 END RETURNING attempts,manual_retry_used,EXISTS(SELECT 1 FROM account_checkin_task_members WHERE task_id=$1 AND account_id=$2 AND manual_requested_day=$3::date)`, t.TaskID, t.AccountID, day, t.Provider, clock, checkinMaxAttempts, StatusActive, p.Platform(), AccountTypeOAuth).Scan(&attempts, &manualRetry, &manual)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -413,7 +435,13 @@ func (s *AccountCheckinService) run(ctx context.Context, t checkinMember, day, c
 		out = CheckinOutcome{Status: CheckinRetry, Detail: "Unable to load account"}
 	} else if !p.Supports(a) {
 		out = CheckinOutcome{Status: CheckinNotEligible, Detail: "Account is no longer eligible"}
+	} else if !manual && !a.IsActive() {
+		// Do not record a local state change as a terminal provider refusal.
+		out = CheckinOutcome{Status: CheckinFailed, Detail: "Automatic check-in skipped: account disabled"}
 	} else {
+		if manual && p.ID() == "workbuddy" {
+			runCtx = context.WithValue(runCtx, manualWorkBuddyCheckinKey{}, t.AccountID)
+		}
 		out = p.Checkin(runCtx, a)
 	}
 	cancel()
@@ -478,9 +506,10 @@ func (s *AccountCheckinService) runDue(ctx context.Context) {
 		rows, err := s.db.QueryContext(ctx, `SELECT g.id,m.account_id,g.provider FROM account_checkin_task_members m JOIN account_checkin_task_groups g ON g.id=m.task_id
 			JOIN accounts a ON a.id=m.account_id LEFT JOIN account_checkin_results r ON r.account_id=m.account_id AND r.provider=g.provider AND r.checkin_day=$2::date
 			WHERE g.provider=$1 AND a.deleted_at IS NULL
-			AND (m.manual_requested_day=$2::date OR (g.enabled AND g.schedule_time<=$3 AND a.status=$5 AND a.platform=$6 AND a.parent_account_id IS NULL))
+			AND a.platform=$6 AND a.parent_account_id IS NULL AND a.type=$7
+			AND (m.manual_requested_day=$2::date OR (g.enabled AND g.schedule_time<=$3 AND a.status=$5))
 			AND (r.account_id IS NULL OR ((r.status='retry' OR (r.status='running' AND NOT r.manual_retry_used)) AND r.attempts<$4+CASE WHEN r.manual_retry_used THEN 1 ELSE 0 END AND r.next_attempt_at<=NOW()))
-			ORDER BY (m.manual_requested_day=$2::date) DESC NULLS LAST,g.id,m.account_id LIMIT 10`, id, day, now.Format("15:04"), checkinMaxAttempts, StatusActive, p.Platform())
+			ORDER BY (m.manual_requested_day=$2::date) DESC NULLS LAST,g.id,m.account_id LIMIT 10`, id, day, now.Format("15:04"), checkinMaxAttempts, StatusActive, p.Platform(), AccountTypeOAuth)
 
 		if err != nil {
 			slog.Warn("account check-in due query failed")

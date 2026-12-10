@@ -54,7 +54,7 @@
                 <td class="px-4 py-3 font-medium tabular-nums text-gray-900 dark:text-white">{{ formatCredit(taskCredit(task)) }}</td>
                 <td class="px-4 py-3">
                   <div class="flex gap-2">
-                    <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id) || !canRun(task)" :title="t('admin.accountCheckin.manualHint')" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
+                    <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id)" :title="t('admin.accountCheckin.manualHint')" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
                     <button class="btn btn-secondary btn-sm" @click="openTask(task)">{{ t('admin.accountCheckin.edit') }}</button>
                     <button class="btn btn-secondary btn-sm text-red-600" :disabled="running.has(task.id)" @click="deleting = task">{{ t('admin.accountCheckin.remove') }}</button>
                   </div>
@@ -176,6 +176,13 @@
                 <span class="text-xs text-gray-400">#{{ account.id }}</span>
               </label>
               <div v-if="filteredAccounts.length === 0" class="py-6 text-center text-xs text-gray-500">{{ t('admin.accountCheckin.noAccounts') }}</div>
+            </div>
+          </div>
+          <div v-if="retainedMembers.length" class="space-y-1 text-sm">
+            <p class="text-gray-500">{{ t('admin.accountCheckin.retainedMembers') }}</p>
+            <div v-for="member in retainedMembers" :key="member.account_id" class="flex items-center justify-between">
+              <span>{{ member.name }} · #{{ member.account_id }}</span>
+              <button type="button" class="btn btn-secondary btn-sm" @click="form.account_ids = form.account_ids.filter(id => id !== member.account_id)">{{ t('admin.accountCheckin.remove') }}</button>
             </div>
           </div>
           <p class="text-xs text-gray-500">{{ t('admin.accountCheckin.membersHint') }}</p>
@@ -302,12 +309,14 @@ const stats = computed(() => [
 ])
 const accountOptions = computed(() => {
   const taken = new Set(page.value.tasks.filter(task => task.id !== form.id).flatMap(task => task.account_ids))
-  const options = page.value.accounts.filter(a => a.provider === form.provider && !taken.has(a.id))
-  // Existing members that are temporarily unavailable can still be removed.
-  for (const member of page.value.tasks.find(task => task.id === form.id)?.members || []) {
-    if (!options.some(a => a.id === member.account_id)) options.push({ id: member.account_id, name: member.name, provider: form.provider })
-  }
-  return options
+  return page.value.accounts.filter(a => a.provider === form.provider && !taken.has(a.id))
+})
+// Preserve unavailable members without treating them as candidates for bulk selection.
+const retainedMembers = computed(() => {
+  const available = new Set(accountOptions.value.map(a => a.id))
+  return page.value.tasks.find(task => task.id === form.id)?.members.filter(
+    member => !available.has(member.account_id) && form.account_ids.includes(member.account_id)
+  ) ?? []
 })
 const filteredAccounts = computed(() => {
   const query = accountSearch.value.trim().toLowerCase()
@@ -351,9 +360,6 @@ function groupStatus(task: { members: CheckinTaskMember[] }) {
   if (completedCount(task) > 0) return 'partial'
   if (task.members.some(m => failureStatuses.includes(m.status))) return 'failed'
   return 'pending'
-}
-function canRun(task: CheckinTaskView) {
-  return task.members.some(m => m.can_run === true)
 }
 const providerLabel = (id: string) => page.value.providers.find(p => p.id === id)?.label || id
 const providerTimezone = (id: string) => page.value.providers.find(p => p.id === id)?.timezone || ''
@@ -406,11 +412,17 @@ async function removeTask() {
   } catch (error) { fail(error) } finally { saving.value = false }
 }
 async function run(id: number) {
+  if (running.has(id)) return
   running.add(id)
   try {
     const outcome = await accountCheckinAPI.run(id)
-    app.showSuccess(outcome.queued > 0 ? t('admin.accountCheckin.runQueued', { count: outcome.queued }) : t('admin.accountCheckin.noRunnableAccounts'))
     await load()
+    if (outcome.queued > 0) {
+      app.showSuccess(t('admin.accountCheckin.runQueued', { count: outcome.queued }))
+    } else {
+      app.showInfo(outcome.reason || t('admin.accountCheckin.noRunnableAccounts'))
+      openTaskDetails(id)
+    }
   } catch (error) { fail(error) } finally { running.delete(id) }
 }
 const showNotifications = ref(false)
