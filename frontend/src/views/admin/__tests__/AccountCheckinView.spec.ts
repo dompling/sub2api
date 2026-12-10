@@ -11,9 +11,11 @@ const api = vi.hoisted(() => ({
   remove: vi.fn()
 }))
 
+const showInfo = vi.hoisted(() => vi.fn())
+
 vi.mock('@/api/admin/accountCheckin', () => ({ accountCheckinAPI: api }))
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() })
+  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo })
 }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
@@ -140,7 +142,8 @@ describe('AccountCheckinView group tasks', () => {
     expect(api.run).toHaveBeenCalledWith(42)
   })
 
-  it('disables manual check-in if every account is complete or ineligible', async () => {
+  it('shows member outcomes when a repeated request queues nothing', async () => {
+    api.run.mockResolvedValue({ queued: 0, reason: 'Daily retry already used' })
     api.list.mockResolvedValue({
       ...page,
       tasks: [{
@@ -152,7 +155,11 @@ describe('AccountCheckinView group tasks', () => {
       }],
     })
     await mountPage()
-    expect((button('run').element as HTMLButtonElement).disabled).toBe(true)
+    await button('run').trigger('click')
+    await flushPromises()
+    expect(api.run).toHaveBeenCalledWith(42)
+    expect(showInfo).toHaveBeenCalledWith('Daily retry already used')
+    expect(wrapper.get('section table').text()).toContain('Provider rate limit')
   })
 
   it('selects multiple available accounts and saves one task', async () => {
@@ -182,10 +189,16 @@ describe('AccountCheckinView group tasks', () => {
     expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ account_ids: [7, 8] }))
   })
 
-  it('edits a group and runs by task ID, not account ID', async () => {
+  it('retains a member absent from the selectable accounts when editing', async () => {
+    api.list.mockResolvedValue({
+      ...page,
+      accounts: page.accounts.filter(account => account.id !== 9),
+      tasks: [{ ...page.tasks[0], enabled: false }],
+    })
     await mountPage()
     await button('edit').trigger('click')
-    expect((wrapper.get('input[value="9"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('input[value="9"]').exists()).toBe(false)
+    expect(wrapper.get('form').text()).toContain('#9')
     await wrapper.get('input[value="7"]').setValue(true)
     await wrapper.get('form').trigger('submit')
     await flushPromises()

@@ -77,6 +77,7 @@ export default {
   "searchAccounts": "搜索账号名称或 ID",
   "selectAll": "全选当前列表",
   "noAccounts": "没有可选账号",
+  "retainedMembers": "已保留的成员（不可新增）",
   "membersHint": "同一账号只能加入一个签到任务。已加入其他任务的账号不会显示。",
   "progress": "已签 {done} / {total} 个账号",
   "runQueued": "已提交 {count} 个账号的签到请求，请查看执行状态",
