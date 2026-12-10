@@ -80,11 +80,14 @@ func TestCodeBuddyGatewayAllProtocolsUseTokenProvider(t *testing.T) {
 
 func TestCodeBuddyManualProbeCanRecoverInactiveAccountWithValidToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, state := range []string{"valid", "expired", "unknown_expiry"} {
+	for _, state := range []string{"valid", "expired", "unknown_expiry", "refresh_as_access"} {
 		t.Run(state, func(t *testing.T) {
 			account := codeBuddyTokenAccountForTest()
 			account.Status = StatusError
-			if state == "valid" {
+			if state == "refresh_as_access" {
+				account.Credentials["access_token"] = " " + account.GetCodeBuddyRefreshToken()
+			}
+			if state == "valid" || state == "refresh_as_access" {
 				account.Credentials["expires_at"] = time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
 			} else if state == "unknown_expiry" {
 				delete(account.Credentials, "expires_at")

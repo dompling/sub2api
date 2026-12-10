@@ -1674,6 +1674,16 @@ func (r *accountRepository) UpdateOpenAIOAuthCredentialsIfUnchanged(
 	return r.updateOAuthCredentialsIfUnchanged(ctx, id, service.PlatformOpenAI, expectedCredentials, expectedProxyID, credentials)
 }
 
+func (r *accountRepository) UpdateCodeBuddyOAuthCredentialsIfUnchanged(
+	ctx context.Context,
+	id int64,
+	expectedCredentials map[string]any,
+	expectedProxyID *int64,
+	credentials map[string]any,
+) (bool, error) {
+	return r.updateOAuthCredentialsIfUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, credentials)
+}
+
 func (r *accountRepository) updateOAuthCredentialsIfUnchanged(
 	ctx context.Context,
 	id int64,
@@ -1743,6 +1753,27 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 	expectedProxyID *int64,
 	errorMsg string,
 ) (bool, error) {
+	return r.setOAuthRefreshErrorIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, errorMsg)
+}
+
+func (r *accountRepository) SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged(
+	ctx context.Context,
+	id int64,
+	expectedCredentials map[string]any,
+	expectedProxyID *int64,
+	errorMsg string,
+) (bool, error) {
+	return r.setOAuthRefreshErrorIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, errorMsg)
+}
+
+func (r *accountRepository) setOAuthRefreshErrorIfCredentialsUnchanged(
+	ctx context.Context,
+	id int64,
+	platform string,
+	expectedCredentials map[string]any,
+	expectedProxyID *int64,
+	errorMsg string,
+) (bool, error) {
 	if r == nil || r.sql == nil {
 		return false, errors.New("account repository SQL executor is not configured")
 	}
@@ -1772,7 +1803,7 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 		service.StatusError,
 		errorMsg,
 		id,
-		service.PlatformGrok,
+		platform,
 		service.AccountTypeOAuth,
 		service.StatusActive,
 		string(expectedJSON),
@@ -1799,6 +1830,29 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
 	ctx context.Context,
 	id int64,
+	expectedCredentials map[string]any,
+	expectedProxyID *int64,
+	until time.Time,
+	reason string,
+) (bool, error) {
+	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, until, reason)
+}
+
+func (r *accountRepository) SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
+	ctx context.Context,
+	id int64,
+	expectedCredentials map[string]any,
+	expectedProxyID *int64,
+	until time.Time,
+	reason string,
+) (bool, error) {
+	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, until, reason)
+}
+
+func (r *accountRepository) setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
+	ctx context.Context,
+	id int64,
+	platform string,
 	expectedCredentials map[string]any,
 	expectedProxyID *int64,
 	until time.Time,
@@ -1833,7 +1887,7 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 		until,
 		reason,
 		id,
-		service.PlatformGrok,
+		platform,
 		service.AccountTypeOAuth,
 		service.StatusActive,
 		string(expectedJSON),

@@ -1918,7 +1918,16 @@ func (a *Account) GetCodeBuddyAccessToken() string {
 	if !a.IsCodeBuddyOAuth() {
 		return ""
 	}
-	return a.GetCredential("access_token")
+	return codeBuddyBusinessToken(a.GetCredential("access_token"), a.GetCodeBuddyRefreshToken())
+}
+
+// CodeBuddy business endpoints accept an access token, never a renewal credential.
+func codeBuddyBusinessToken(candidate, refresh string) string {
+	token := strings.TrimSpace(candidate)
+	if token == strings.TrimSpace(refresh) {
+		return ""
+	}
+	return token
 }
 
 func (a *Account) GetCodeBuddyRefreshToken() string {

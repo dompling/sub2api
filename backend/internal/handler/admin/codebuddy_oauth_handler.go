@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -117,19 +119,7 @@ func (h *CodeBuddyOAuthHandler) RefreshAccountToken(c *gin.Context) {
 		response.BadRequest(c, "Cannot refresh non-OAuth account credentials")
 		return
 	}
-	tokenInfo, err := h.codeBuddyOAuthService.RefreshAccountToken(c.Request.Context(), account)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	newCredentials := h.codeBuddyOAuthService.BuildAccountCredentials(tokenInfo)
-	newCredentials = service.MergeCredentials(account.Credentials, newCredentials)
-	if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
-		newCredentials["base_url"] = baseURL
-	}
-	updatedAccount, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		Credentials: newCredentials,
-	})
+	updatedAccount, err := refreshCodeBuddyAdminAccount(c.Request.Context(), h.adminService, account)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -189,4 +179,14 @@ func (h *CodeBuddyOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 
 func (h *CodeBuddyOAuthHandler) RuntimeSanity(c *gin.Context) {
 	response.Success(c, codebuddy.RuntimeSanity())
+}
+
+func refreshCodeBuddyAdminAccount(ctx context.Context, admin service.AdminService, account *service.Account) (*service.Account, error) {
+	renewal, ok := admin.(interface {
+		RefreshCodeBuddyAccount(context.Context, *service.Account) (*service.Account, error)
+	})
+	if !ok {
+		return nil, errors.New("CodeBuddy refresh service unavailable")
+	}
+	return renewal.RefreshCodeBuddyAccount(ctx, account)
 }

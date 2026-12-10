@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
 )
@@ -109,5 +111,49 @@ func TestCodeBuddyTokenRefresherCanRefresh(t *testing.T) {
 	other := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	if refresher.CanRefresh(other) {
 		t.Fatal("CanRefresh should be false for non-codebuddy account")
+	}
+}
+
+// Only FetchToken is implemented: any business call after a bad exchange fails the test.
+type duplicateCodeBuddyTokenClient struct{ CodeBuddyOAuthClient }
+
+func (duplicateCodeBuddyTokenClient) FetchToken(context.Context, string, string) (*codebuddy.TokenResponse, error) {
+	return &codebuddy.TokenResponse{AccessToken: " synthetic-renewal ", RefreshToken: "synthetic-renewal"}, nil
+}
+
+func TestCodeBuddyExchangeRejectsRefreshAsAccessBeforeEnrichment(t *testing.T) {
+	svc := NewCodeBuddyOAuthService(nil, duplicateCodeBuddyTokenClient{})
+	defer svc.Stop()
+	info, err := svc.ExchangeState(context.Background(), &CodeBuddyExchangeStateInput{State: "synthetic"})
+	if err == nil || info != nil {
+		t.Fatal("exchange accepted renewal credential as access token")
+	}
+}
+
+func TestCodeBuddyServerDeadlinesTakePrecedence(t *testing.T) {
+	svc := newTestCodeBuddyService()
+	defer svc.Stop()
+	info := svc.tokenInfoFromResponse(&codebuddy.TokenResponse{AccessToken: "a", RefreshToken: "r", ExpiresAt: 1900000000999, RefreshExpiresAt: 1900001000123, ExpiresIn: 5, RefreshExpiresIn: 15})
+	if info.ExpiresAt != 1900000000 || info.RefreshExpiresAt != 1900001000 {
+		t.Fatal("absolute milliseconds did not override relative lifetimes")
+	}
+	creds := svc.BuildAccountCredentials(info)
+	account := &Account{Credentials: creds}
+	if at := account.GetCredentialAsTime("expires_at"); at == nil || at.Unix() != info.ExpiresAt {
+		t.Fatal("wrong stored access deadline")
+	}
+	if at := account.GetCredentialAsTime("refresh_expires_at"); at == nil || at.Unix() != info.RefreshExpiresAt {
+		t.Fatal("wrong stored refresh deadline")
+	}
+}
+
+func TestCodeBuddyExpiredRefreshTokenSkipsRenewal(t *testing.T) {
+	account := &Account{Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Credentials: map[string]any{"refresh_token": "synthetic", "refresh_expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)}}
+	// A nil client makes an unintended upstream call fail the test immediately.
+	svc := NewCodeBuddyOAuthService(nil, nil)
+	defer svc.Stop()
+	info, err := svc.RefreshAccountToken(context.Background(), account)
+	if info != nil || infraerrors.Reason(err) != "CODEBUDDY_REFRESH_EXPIRED" {
+		t.Fatalf("unexpected result: %v", err)
 	}
 }
