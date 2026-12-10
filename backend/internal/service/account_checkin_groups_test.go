@@ -39,8 +39,8 @@ func checkinGroupService(t *testing.T) (*AccountCheckinService, sqlmock.Sqlmock)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	accounts := checkinGroupAccounts{accounts: map[int64]*Account{
-		7: {ID: 7, Name: "first", Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Status: StatusActive},
-		8: {ID: 8, Name: "second", Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Status: StatusActive},
+		7: {ID: 7, Name: "first", Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true},
+		8: {ID: 8, Name: "second", Platform: PlatformCodeBuddy, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true},
 	}}
 	return NewAccountCheckinService(db, accounts, nil, NewWorkBuddyCheckinProvider(nil)), mock
 }

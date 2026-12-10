@@ -11,8 +11,27 @@ import (
 )
 
 func TestAccountCheckinCandidateDisabledMember(t *testing.T) {
-	s, mock := checkinGroupService(t)
-	s.accounts.(checkinGroupAccounts).accounts[8].Status = "inactive"
+	for _, tc := range []struct {
+		name, status string
+		schedulable  bool
+	}{
+		{"inactive", "inactive", true},
+		{"disabled", StatusDisabled, true},
+		{"scheduling off", StatusActive, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, mock := checkinGroupService(t)
+			repo, ok := s.accounts.(checkinGroupAccounts)
+			require.True(t, ok)
+			a := repo.accounts[8]
+			a.Status, a.Schedulable = tc.status, tc.schedulable
+			verifyUnavailableCheckinMember(t, s, mock)
+		})
+	}
+}
+
+func verifyUnavailableCheckinMember(t *testing.T, s *AccountCheckinService, mock sqlmock.Sqlmock) {
+	t.Helper()
 	ctx := context.Background()
 
 	mock.ExpectQuery("SELECT id,name,provider,enabled,schedule_time").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "provider", "enabled", "schedule_time"}).AddRow(42, "Daily", "workbuddy", false, "08:00"))
@@ -31,15 +50,12 @@ func TestAccountCheckinCandidateDisabledMember(t *testing.T) {
 	_, err = s.Save(ctx, page.Tasks[0].CheckinTask)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
-}
 
-func TestAccountCheckinCandidateRejectDisabledAddition(t *testing.T) {
-	s, mock := checkinGroupService(t)
-	s.accounts.(checkinGroupAccounts).accounts[8].Status = "inactive"
+	// An existing membership can be retained, but a stale picker cannot add it to a new task.
 	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO account_checkin_task_groups").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
 	mock.ExpectRollback()
-	_, err := s.Save(context.Background(), CheckinTask{Name: "Daily", Provider: "workbuddy", ScheduleTime: "08:00", AccountIDs: []int64{8}})
+	_, err = s.Save(ctx, CheckinTask{Name: "Daily", Provider: "workbuddy", ScheduleTime: "08:00", AccountIDs: []int64{8}})
 	require.ErrorContains(t, err, "does not support")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

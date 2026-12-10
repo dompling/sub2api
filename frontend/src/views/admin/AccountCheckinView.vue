@@ -55,7 +55,7 @@
                 <td class="px-4 py-3">
                   <div class="flex gap-2">
                     <button class="btn btn-secondary btn-sm" :disabled="running.has(task.id)" :title="t('admin.accountCheckin.manualHint')" @click="run(task.id)">{{ t('admin.accountCheckin.run') }}</button>
-                    <button class="btn btn-secondary btn-sm" @click="openTask(task)">{{ t('admin.accountCheckin.edit') }}</button>
+                    <button class="btn btn-secondary btn-sm" :disabled="loading" @click="openTask(task.id)">{{ t('admin.accountCheckin.edit') }}</button>
                     <button class="btn btn-secondary btn-sm text-red-600" :disabled="running.has(task.id)" @click="deleting = task">{{ t('admin.accountCheckin.remove') }}</button>
                   </div>
                 </td>
@@ -161,7 +161,7 @@
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <span class="text-sm font-medium">{{ t('admin.accountCheckin.chooseAccount') }}</span>
-            <span class="text-xs text-gray-500">{{ t('admin.accountCheckin.selectedCount', { count: form.account_ids.length }) }}</span>
+            <span class="text-xs text-gray-500">{{ t('admin.accountCheckin.selectedCount', { count: form.account_ids.length - retainedMembers.length }) }}</span>
           </div>
           <input v-model="accountSearch" type="search" class="input w-full" :placeholder="t('admin.accountCheckin.searchAccounts')" />
           <div class="rounded-lg border border-gray-200 dark:border-dark-700">
@@ -178,14 +178,14 @@
               <div v-if="filteredAccounts.length === 0" class="py-6 text-center text-xs text-gray-500">{{ t('admin.accountCheckin.noAccounts') }}</div>
             </div>
           </div>
-          <div v-if="retainedMembers.length" class="space-y-1 text-sm">
-            <p class="text-gray-500">{{ t('admin.accountCheckin.retainedMembers') }}</p>
-            <div v-for="member in retainedMembers" :key="member.account_id" class="flex items-center justify-between">
-              <span>{{ member.name }} · #{{ member.account_id }}</span>
-              <button type="button" class="btn btn-secondary btn-sm" @click="form.account_ids = form.account_ids.filter(id => id !== member.account_id)">{{ t('admin.accountCheckin.remove') }}</button>
-            </div>
-          </div>
           <p class="text-xs text-gray-500">{{ t('admin.accountCheckin.membersHint') }}</p>
+        </div>
+        <div v-if="retainedMembers.length" class="space-y-1 text-sm">
+          <p class="text-gray-500">{{ t('admin.accountCheckin.retainedMembers') }}</p>
+          <div v-for="member in retainedMembers" :key="member.account_id" class="flex items-center justify-between">
+            <span>{{ member.name }} · #{{ member.account_id }}</span>
+            <button type="button" class="btn btn-secondary btn-sm" @click="form.account_ids = form.account_ids.filter(id => id !== member.account_id)">{{ t('admin.accountCheckin.remove') }}</button>
+          </div>
         </div>
         <label class="block space-y-1">
           <span class="text-sm font-medium">{{ t('admin.accountCheckin.schedule') }} ({{ providerTimezone(form.provider) }})</span>
@@ -387,11 +387,21 @@ async function load() {
     history.value = records
   } catch (error) { fail(error) } finally { loading.value = false }
 }
-function openTask(task?: CheckinTaskView) {
-  editing.value = !!task
-  accountSearch.value = ''
-  Object.assign(form, task ? { id: task.id, name: task.name, account_ids: [...task.account_ids], provider: task.provider, enabled: task.enabled, schedule_time: task.schedule_time } : { id: 0, name: '', account_ids: [], provider: page.value.providers[0]?.id || '', enabled: false, schedule_time: '08:00' })
-  showTask.value = true
+async function openTask(id?: number) {
+  if (loading.value) return
+  loading.value = true
+  try {
+    const fresh = await accountCheckinAPI.list()
+    page.value = fresh
+    const task = id === undefined ? undefined : fresh.tasks.find(row => row.id === id)
+    if ((id !== undefined && !task) || !fresh.providers.length) return
+    editing.value = !!task
+    accountSearch.value = ''
+    Object.assign(form, task
+      ? { id: task.id, name: task.name, account_ids: [...task.account_ids], provider: task.provider, enabled: task.enabled, schedule_time: task.schedule_time }
+      : { id: 0, name: '', account_ids: [], provider: fresh.providers[0].id, enabled: false, schedule_time: '08:00' })
+    showTask.value = true
+  } catch (error) { fail(error) } finally { loading.value = false }
 }
 async function saveTask() {
   saving.value = true

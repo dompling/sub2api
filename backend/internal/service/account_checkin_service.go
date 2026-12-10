@@ -112,9 +112,10 @@ func (s *AccountCheckinService) providerIDs() []string {
 	return ids
 }
 
-// Existing members may be retained even when they are no longer selectable.
+// Selection honors the account's scheduling switch, not transient gateway cooldowns.
+// Already-enrolled members and manual execution use separate rules.
 func checkinAccountSelectable(p AccountCheckinProvider, a *Account) bool {
-	return a != nil && a.IsActive() && p.Supports(a)
+	return a != nil && a.IsActive() && a.Schedulable && p.Supports(a)
 }
 
 func (s *AccountCheckinService) List(ctx context.Context) (CheckinPage, error) {

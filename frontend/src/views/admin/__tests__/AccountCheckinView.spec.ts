@@ -20,7 +20,7 @@ vi.mock('@/stores/app', () => ({
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: { count?: number }) => key === 'admin.accountCheckin.selectedCount' ? key + ':' + values?.count : key,
     te: () => true
   })
 }))
@@ -162,6 +162,37 @@ describe('AccountCheckinView group tasks', () => {
     expect(wrapper.get('section table').text()).toContain('Provider rate limit')
   })
 
+  it.each(['add', 'edit'])('refreshes candidates before showing the %s picker', async action => {
+    await mountPage()
+    let finish!: (result: CheckinPage) => void
+    api.list.mockImplementationOnce(() => new Promise<CheckinPage>(resolve => { finish = resolve }))
+
+    await button(action).trigger('click')
+    // Account 8 was enabled when the page loaded, then disabled in another tab.
+    expect(wrapper.find('form input[value="8"]').exists()).toBe(false)
+    finish({ ...page, accounts: page.accounts.filter(a => a.id !== 8) })
+    await flushPromises()
+    expect(wrapper.get('form').text()).not.toContain('Second')
+    await wrapper.get('input[type="search"]').setValue('Second')
+    const selectAll = wrapper.get('form input[type="checkbox"]')
+    expect((selectAll.element as HTMLInputElement).disabled).toBe(true)
+    await wrapper.get('input[type="search"]').setValue('')
+    await selectAll.setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const ids: number[] = api.save.mock.calls[0][0].account_ids
+    expect([...ids].sort()).toEqual(action === 'edit' ? [7, 9] : [7])
+  })
+
+  it('does not offer stale accounts when the candidate refresh fails', async () => {
+    await mountPage()
+    api.list.mockRejectedValueOnce(new Error('unavailable'))
+    await button('add').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(api.save).not.toHaveBeenCalled()
+  })
+
   it('selects multiple available accounts and saves one task', async () => {
     await mountPage()
     await button('add').trigger('click')
@@ -199,7 +230,9 @@ describe('AccountCheckinView group tasks', () => {
     await button('edit').trigger('click')
     expect(wrapper.find('input[value="9"]').exists()).toBe(false)
     expect(wrapper.get('form').text()).toContain('#9')
+    expect(wrapper.get('form').text()).toContain('admin.accountCheckin.selectedCount:0')
     await wrapper.get('input[value="7"]').setValue(true)
+    expect(wrapper.get('form').text()).toContain('admin.accountCheckin.selectedCount:1')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ id: 42, account_ids: [9, 7] }))
