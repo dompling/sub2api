@@ -218,7 +218,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 			return nil, fmt.Errorf("sanitize Grok unsupported fields: %w", err)
 		}
 	}
-	upstreamBody = applyRawChatCompletionsReasoningCompatRequest(account, upstreamBody)
+	upstreamBody = applyRawChatCompletionsReasoningCompatRequest(account, upstreamModel, upstreamBody)
 	upstreamBody = clampOllamaCloudUpstreamMaxTokens(account, upstreamBody)
 
 	logger.L().Debug("openai chat_completions raw: forwarding without protocol conversion",
@@ -312,7 +312,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	if clientStream {
 		result, forwardErr = s.streamRawChatCompletions(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime, len(body))
 	} else if upstreamStream {
-		result, forwardErr = s.bufferRawChatCompletionsViaStream(c, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, forwardErr = s.bufferRawChatCompletionsViaStream(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	} else {
 		result, forwardErr = s.bufferRawChatCompletions(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	}
@@ -519,7 +519,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 			}
 		}
-		line = applyRawChatCompletionsReasoningCompatSSELine(account, line)
+		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
 		line = stripEmptyChatToolCallIdentityFromSSELine(line)
 
 		line = s.replaceModelInSSELine(line, upstreamModel, originalModel)
@@ -653,6 +653,7 @@ func extractCCStreamUsage(payload string) *OpenAIUsage {
 func (s *OpenAIGatewayService) bufferRawChatCompletionsViaStream(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
 	originalModel string,
 	billingModel string,
 	upstreamModel string,
@@ -661,7 +662,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletionsViaStream(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-	aggregated, scan := s.aggregateCCStream(c, resp, "openai chat_completions raw (buffered stream)", requestID, startTime, upstreamModel)
+	aggregated, scan := s.aggregateCCStream(c, resp, account, "openai chat_completions raw (buffered stream)", requestID, startTime, upstreamModel)
 	if scan.Err != nil {
 		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream stream")
 		return nil, fmt.Errorf("stream usage incomplete: %w", scan.Err)
@@ -721,7 +722,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		upstreamRequestID := firstNonEmpty(requestID, resp.Header.Get("xai-request-id"))
 		return nil, newGrokMissingUsageFailoverError(c, account, upstreamRequestID)
 	}
-	respBody = applyRawChatCompletionsReasoningCompatResponse(account, respBody)
+	respBody = applyRawChatCompletionsReasoningCompatResponse(account, upstreamModel, respBody)
 	respBody = s.replaceModelInResponseBody(respBody, upstreamModel, originalModel)
 
 	if s.responseHeaderFilter != nil {

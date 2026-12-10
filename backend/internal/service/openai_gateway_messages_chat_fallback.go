@@ -127,6 +127,13 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// so the converted Chat Completions body never contains one and the policy
 	// would always be a no-op on this path.
 
+	// Ollama Cloud → DeepSeek 出站（chatReq.Model 已是模型映射后的 upstreamModel）：
+	// 与 raw 路径同序——先归一化 request（历史 assistant 消息
+	// reasoning_content → reasoning）、再 clamp max_tokens（>65535 → 65535）。
+	// 官方 DeepSeek/glm 等未命中时字节级透传。
+	chatBody = applyRawChatCompletionsReasoningCompatRequest(account, upstreamModel, chatBody)
+	chatBody = clampOllamaCloudUpstreamMaxTokens(account, chatBody)
+
 	logger.L().Debug("openai messages: forwarding via raw chat completions",
 		zap.Int64("account_id", account.ID),
 		zap.String("original_model", originalModel),
@@ -152,6 +159,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 			chatBody = sanitized
 		}
 	}
+	SetOpsUpstreamModel(c, upstreamModel)
 	resp, err := s.sendCCUpstreamRequest(ctx, c, account, targetURL, chatBody, chatReq.Stream, apiKey, account.GetOpenAIUserAgent(), "")
 	if err != nil {
 		return nil, err
@@ -172,13 +180,13 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// 5. Convert response
 	var result *OpenAIForwardResult
 	if clientStream {
-		result, err = s.streamChatCompletionsAsAnthropic(c, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, err = s.streamChatCompletionsAsAnthropic(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	} else if codeBuddyForceStream {
 		// 客户端要非流式，但上游被强制为流式（CodeBuddy 仅支持流式）：
 		// 聚合上游 SSE 为单条 OpenAI 响应，再转换为 Anthropic 非流式响应。
-		result, err = s.bufferChatCompletionsAsAnthropicViaStream(c, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, err = s.bufferChatCompletionsAsAnthropicViaStream(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	} else {
-		result, err = s.bufferChatCompletionsAsAnthropic(c, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, err = s.bufferChatCompletionsAsAnthropic(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	}
 	if result != nil && account.Platform == PlatformCodeBuddy {
 		result.UpstreamEndpoint = codebuddy.ChatCompletionsPath
@@ -192,6 +200,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropicViaStream(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
 	originalModel string,
 	billingModel string,
 	upstreamModel string,
@@ -201,7 +210,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropicViaStream(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	aggregated, scan := s.aggregateCCStream(c, resp, "openai messages chat fallback (buffered stream)", requestID, startTime, upstreamModel)
+	aggregated, scan := s.aggregateCCStream(c, resp, account, "openai messages chat fallback (buffered stream)", requestID, startTime, upstreamModel)
 
 	if scan.Err != nil {
 		writeAnthropicError(c, http.StatusBadGateway, "api_error", "Failed to read upstream stream")
@@ -234,6 +243,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropicViaStream(
 func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
 	originalModel string,
 	billingModel string,
 	upstreamModel string,
@@ -242,7 +252,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-	ccResp, usage, err := s.readCCUpstreamJSONResponse(c, resp, writeAnthropicError)
+	ccResp, usage, err := s.readCCUpstreamJSONResponse(c, resp, account, upstreamModel, writeAnthropicError)
 	if err != nil {
 		return nil, err
 	}
@@ -273,6 +283,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
 	originalModel string,
 	billingModel string,
 	upstreamModel string,
@@ -310,7 +321,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		}
 	}
 
-	scan := s.scanCCStream(c, resp, "openai messages chat fallback", requestID, startTime, emitChunk)
+	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai messages chat fallback", requestID, startTime, emitChunk)
 	usage := scan.Usage
 
 	if scan.Err != nil {

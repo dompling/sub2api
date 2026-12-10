@@ -22,7 +22,8 @@ const PROVIDER_BY_PLATFORM: Record<GroupPlatform, KeyGroupProvider> = {
   typesafe: 'other',
   command_code: 'other',
   cline: 'other',
-  leonardo: 'other'
+  leonardo: 'other',
+  ollama_cloud: 'other'
 }
 
 export function getKeyGroupProvider(platform: GroupPlatform): KeyGroupProvider {

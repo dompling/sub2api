@@ -58,7 +58,7 @@ func TestProvideAdminServicePreservesCodeBuddyTokenProvider(t *testing.T) {
 	svc := ProvideAdminService(
 		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, codeBuddy, nil,
+		nil, nil, nil, nil, nil, nil, nil, codeBuddy, nil, nil,
 	)
 	impl, ok := svc.(*adminServiceImpl)
 	require.True(t, ok)

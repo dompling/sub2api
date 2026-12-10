@@ -174,6 +174,11 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 func (s *OpenAIGatewayService) openAIChatCompletionsTargetURL(account *Account) (string, error) {
 	baseURL := account.GetOpenAIBaseURL()
 	if baseURL == "" {
+		if account.IsMultiProtocolAPIKey() {
+			// 多协议网关缺 base 时必须显式失败：回落官方域名会把第三方 key
+			// 明文发到 api.openai.com。
+			return "", fmt.Errorf("account %d has no openai base url", account.ID)
+		}
 		baseURL = "https://api.openai.com"
 	}
 	validatedURL, err := s.validateUpstreamBaseURL(baseURL)
@@ -235,6 +240,11 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
 	// AI Studio rejects replayed tool calls without a Gemini thought signature.
 	body = ensureGeminiChatThoughtSignatures(account, body)
+	// Ollama Cloud 请求期定价预检（raw CC 出站）：未定价模型在任何上游 I/O 之前
+	// 显式 400，且 400 已由 helper 写出。非 failover 错误 ⇒ 不换号、不写账号处置。
+	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
+		return nil, err
+	}
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(body))
 	releaseUpstreamCtx()
@@ -244,9 +254,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// 记录本次实际选择的协议端点，供错误日志和用量日志在没有
 	// OpenAIForwardResult（例如 503/传输失败）时使用。每次发送都覆盖，
 	// 避免 Gin context 在账号 failover 尝试之间残留旧端点。
-	// CodeBuddy 等平台在调用前已按真实上游端点打过标签（/v2/chat/completions），
-	// 此处仅在该标签缺失或为默认值时回填 CC 默认端点，避免覆盖平台特有端点。
-	if ep := GetActualOpenAIUpstreamEndpoint(c); ep == "" || ep == grokChatRawEndpoint {
+	if account.Platform == PlatformCodeBuddy {
+		SetActualOpenAIUpstreamEndpoint(c, codebuddy.ChatCompletionsPath)
+	} else {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
 	}
 	upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileOpenAI))
@@ -329,6 +339,8 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// 官方 OpenCode / Command Code 上游收敛为规范客户端 UA：客户端透传的编程库
 	// UA 会命中其前置 Cloudflare bot 拦截（CF 1010/403），并被计入账号 403 strike。
 	applyOpenCodeUpstreamUserAgent(account, targetURL, upstreamReq.Header)
+	applyOpenAIChatSessionIDHeader(c, account, upstreamReq.Header, body)
+
 	// 账号级请求头覆写：放在所有内置默认头（含 Grok CLI 身份头）之后应用，
 	// 使配置值获得除共享传输层强制头之外的最高优先级。
 	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
@@ -376,13 +388,10 @@ type ccStreamScanState struct {
 	Err error
 }
 
-// scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
-// 哨兵处停止、保留最新 usage、记录首 token 时延，并把每个解析成功的 chunk 交给
-// emit 回调做各自的协议转换与写出。读错误按既有约定过滤 context 取消类噪声后
-// 记入 Warn 日志。
 func (s *OpenAIGatewayService) aggregateCCStream(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
 	logPrefix string,
 	requestID string,
 	startTime time.Time,
@@ -401,7 +410,7 @@ func (s *OpenAIGatewayService) aggregateCCStream(
 	)
 	indexToSlot := make(map[int]int)
 
-	scan := s.scanCCStream(c, resp, logPrefix, requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
+	scan := s.scanCCStream(c, resp, account, fallbackModel, logPrefix, requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
 		if chunk.ID != "" {
 			aggregated.ID = chunk.ID
 		}
@@ -492,9 +501,16 @@ func openAIUsageFromChatCompletions(usage *apicompat.ChatUsage) OpenAIUsage {
 	return result
 }
 
+// scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
+// 哨兵处停止、保留最新 usage、记录首 token 时延，并把每个解析成功的 chunk 交给
+// emit 回调做各自的协议转换与写出。读错误按既有约定过滤 context 取消类噪声后
+// 记入 Warn 日志。account 与 upstreamModel 用于在解析成 chunk 之前对原始 SSE 行
+// 做 Ollama Cloud DeepSeek reasoning 归一化（未命中时字节级透传，语义等同不挂）。
 func (s *OpenAIGatewayService) scanCCStream(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
+	upstreamModel string,
 	logPrefix string,
 	requestID string,
 	startTime time.Time,
@@ -505,6 +521,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
+		// Ollama Cloud DeepSeek 出站：在解析成 chunk 之前把 reasoning/thinking 归一化
+		// 成 reasoning_content，让协议转换器看到与官方 DeepSeek 完全一致的形态。
+		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
 		payload, ok := extractOpenAISSEDataLine(line)
 		if !ok {
 			continue
@@ -563,10 +582,14 @@ func logCCStreamMissingDoneSentinel(logPrefix, requestID string) {
 }
 
 // readCCUpstreamJSONResponse 读取并解析 CC 非流式 JSON 响应，失败时以调用方
-// 端点格式回写错误；成功时顺带提取 usage。
+// 端点格式回写错误；成功时顺带提取 usage。account 与 upstreamModel 用于在解析
+// 成结构体之前对原始响应体做 Ollama Cloud DeepSeek reasoning 归一化（未命中时
+// 字节级透传，语义等同不挂）。
 func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
+	upstreamModel string,
 	writeError compatErrorWriter,
 ) (*apicompat.ChatCompletionsResponse, OpenAIUsage, error) {
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
@@ -576,6 +599,11 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
 	}
+
+	// Ollama Cloud DeepSeek 出站：在解析成结构体之前把 message/delta 里的
+	// reasoning/thinking 归一化成 reasoning_content，让协议转换器看到与官方
+	// DeepSeek 完全一致的形态。
+	respBody = applyRawChatCompletionsReasoningCompatResponse(account, upstreamModel, respBody)
 
 	var ccResp apicompat.ChatCompletionsResponse
 	if err := json.Unmarshal(respBody, &ccResp); err != nil {
@@ -598,6 +626,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 // writeOpenAIResponsesFallbackError 以 /v1/responses 回退路径的既有错误格式回写
 // （裸 error 对象；不调用 MarkResponseCommitted，与原内联写法保持一致）。
 func writeOpenAIResponsesFallbackError(c *gin.Context, statusCode int, errType, message string) {
+	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,

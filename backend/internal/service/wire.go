@@ -1019,6 +1019,7 @@ func ProvideAdminService(
 	compositeResolver *CompositeRouteResolver,
 	channelCacheInvalidator ChannelCacheInvalidator,
 	codeBuddyTokenProvider *CodeBuddyTokenProvider,
+	billingService *BillingService,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 ) AdminService {
 	svc := NewAdminService(
@@ -1045,6 +1046,7 @@ func ProvideAdminService(
 		compositeRouteRepo,
 		compositeResolver,
 		channelCacheInvalidator,
+		billingService,
 		userPlatformQuotaRepo,
 	)
 	svc.SetCodeBuddyTokenProvider(codeBuddyTokenProvider)
