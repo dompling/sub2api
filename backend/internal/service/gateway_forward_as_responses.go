@@ -251,12 +251,14 @@ func (s *GatewayService) ForwardAsResponses(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
-		if s.rateLimitService != nil {
+		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -310,7 +312,14 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
-		writeResponsesError(c, statusCode, "server_error", message)
+		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
+			statusCode, message = http.StatusBadRequest, upstreamMsg
+		}
+		errCode := "server_error"
+		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
+			errCode = "invalid_request_error"
+		}
+		writeResponsesError(c, statusCode, errCode, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -345,6 +354,12 @@ func (s *GatewayService) ForwardAsResponses(
 		switch {
 		case errors.As(handleErr, &sseErr):
 			outputStarted := c.Writer.Size() != writerSizeBeforeStream
+			if msg := markClaudeCompatStreamSafeguard(c, account, sseErr, result); msg != "" {
+				if !outputStarted {
+					writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", msg)
+				}
+				return result, fmt.Errorf("claude safeguard: %s", msg)
+			}
 			if kiroResult, handled, kiroErr := s.handleKiroStreamErrorEvent(ctx, c, account, resp, anthropicBody, originalModel, mappedModel, mappedModel, startTime, sseErr.RawData, outputStarted, writeKiroResponsesError); handled {
 				return kiroResult, kiroErr
 			}
@@ -354,13 +369,33 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 	} else {
 		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
-		if exc := kiroUpstreamExceptionFromError(handleErr); exc != nil {
+		if exc := kiroUpstreamExceptionFromError(handleErr); result == nil && exc != nil {
 			// 非流式客户端还没收到任何字节：与 /v1/messages 非流式一致，按 Kiro HTTP 错误处理。
 			return nil, s.handleKiroUpstreamException(ctx, c, account, mappedModel, anthropicBody, exc, resp.Header, writeKiroResponsesError)
 		}
 	}
 
+	if result != nil {
+		UpdateOpsCyberPolicyUsage(c, result.Usage.InputTokens+result.Usage.CacheCreationInputTokens+result.Usage.CacheReadInputTokens, result.Usage.OutputTokens)
+	}
 	return result, handleErr
+}
+
+// Chat Completions 和 Responses 共享上游安全错误的识别与用量记录，各自按协议回写。
+func markClaudeCompatStreamSafeguard(c *gin.Context, account *Account, sseErr *sseStreamErrorEventError, result *ForwardResult) string {
+	partialUsage := sseErr.ObservedUsage
+	if result != nil {
+		partialUsage = &result.Usage
+	}
+	if !MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
+		return ""
+	}
+	msg := "Request blocked by upstream safeguards"
+	if mark := GetOpsCyberPolicy(c); mark != nil && mark.Message != "" {
+		msg = mark.Message
+	}
+	setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
+	return msg
 }
 
 func adaptResponsesClientToolsForAnthropic(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
@@ -629,15 +664,18 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 ) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
-	finalResp, usage, streamStatus := s.collectAnthropicResponseFromSSE(resp.Body, requestID, nil, observer)
+	finalResp, usage, streamStatus := s.collectAnthropicResponseFromSSE(resp.Body, requestID, nil, c)
 
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
-		if kiroUpstreamExceptionFromError(failure.err) != nil {
+		statusCode, errCode := http.StatusBadGateway, "server_error"
+		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
+			statusCode, errCode = http.StatusBadRequest, "invalid_request_error"
+		} else if kiroUpstreamExceptionFromError(failure.err) != nil {
 			// Kiro 流内异常：不写响应、不计费，由调用方按 Kiro HTTP 错误处理（换号或回 4xx）。
 			return nil, failure.err
 		}
-		writeResponsesError(c, http.StatusBadGateway, "server_error", failure.message)
+		writeResponsesError(c, statusCode, errCode, failure.message)
 		return &ForwardResult{
 			UpstreamResponseModel:         observer.Model(),
 			UpstreamResponseModelConflict: observer.Conflict(),
@@ -665,8 +703,9 @@ func (s *GatewayService) collectAnthropicResponseFromSSE(
 	body io.ReadCloser,
 	requestID string,
 	onEvent func(),
-	observer *upstreamResponseModelObserver,
+	c *gin.Context,
 ) (*apicompat.AnthropicResponse, ClaudeUsage, *anthropicCompatStream) {
+	observer := upstreamResponseModelObserverFromContext(c)
 	scanner := bufio.NewScanner(body)
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
@@ -713,6 +752,7 @@ func (s *GatewayService) collectAnthropicResponseFromSSE(
 		if observer != nil {
 			observer.ObserveAnthropic([]byte(payload))
 		}
+		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
 			break
@@ -1013,6 +1053,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 			mergeKiroCreditsFromAnthropicPayload(&usage, string(payload))
 			observer.ObserveAnthropic(payload)
+			MarkClaudeRefusalPayload(c, "", payload, &usage)
 			stream.observe(&event, string(payload))
 			if stream.upstreamErrType != "" {
 				break
@@ -1067,8 +1108,14 @@ func isEmptyJSONObject(raw json.RawMessage) bool {
 }
 
 // writeResponsesError writes an error response in OpenAI Responses API format.
+// When a slot-wait keepalive has already committed HTTP 200 text/event-stream
+// headers, emit a protocol-compliant response.failed SSE frame.
 func writeResponsesError(c *gin.Context, statusCode int, code, message string) {
 	MarkResponseCommitted(c)
+	if gatewaySSEStarted(c) {
+		writePreOutputResponsesFailedSSE(c, statusCode, code, message)
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"code":    code,

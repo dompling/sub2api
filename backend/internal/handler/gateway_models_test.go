@@ -169,6 +169,10 @@ func (s *gatewayModelsAccountRepoStub) ListModelAvailabilityCandidates(ctx conte
 }
 
 func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
+	return newGatewayModelsHandlerWithChannel(repo, nil, routeRepo...)
+}
+
+func newGatewayModelsHandlerWithChannel(repo service.AccountRepository, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
 	var resolver *service.CompositeRouteResolver
 	if len(routeRepo) > 0 {
 		resolver = service.NewCompositeRouteResolver(routeRepo[0])
@@ -176,32 +180,33 @@ func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ..
 	return &GatewayHandler{
 		gatewayService: service.NewGatewayService(
 			repo,
-			nil, // groupRepo
-			nil, // usageLogRepo
-			nil, // usageBillingRepo
-			nil, // userRepo
-			nil, // userSubRepo
-			nil, // userGroupRateRepo
-			nil, // cache
-			nil, // cfg
-			nil, // schedulerSnapshot
-			nil, // concurrencyService
-			nil, // billingService
-			nil, // rateLimitService
-			nil, // billingCacheService
-			nil, // identityService
-			nil, // httpUpstream
-			nil, // deferredService
-			nil, // claudeTokenProvider
-			nil,
-			// kiroTokenProvider
-			nil, nil, nil, // kiroCooldownStore
+			nil,      // groupRepo
+			nil,      // usageLogRepo
+			nil,      // usageBillingRepo
+			nil,      // userRepo
+			nil,      // userSubRepo
+			nil,      // userGroupRateRepo
+			nil,      // cache
+			nil,      // cfg
+			nil,      // schedulerSnapshot
+			nil,      // concurrencyService
+			nil,      // billingService
+			nil,      // rateLimitService
+			nil,      // billingCacheService
+			nil,      // identityService
+			nil,      // httpUpstream
+			nil,      // deferredService
+			nil,      // claudeTokenProvider
+			nil,      // kiroTokenProvider
+			nil,      // kiroCooldownStore
+			nil,      // kiroCacheEmulationRemote
+			nil,      // kiroPromptCacheRemote
 			nil,      // sessionLimitCache
 			nil,      // rpmCache
 			nil,      // digestStore
 			nil,      // settingService
 			nil,      // tlsFPProfileService
-			nil,      // channelService
+			channels, // channelService
 			nil,      // resolver
 			resolver, // compositeResolver
 			nil,      // balanceNotifyService
