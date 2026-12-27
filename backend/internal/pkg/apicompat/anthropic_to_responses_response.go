@@ -46,6 +46,23 @@ func anthropicCacheCreationInputTokens(usage AnthropicUsage) int {
 	return max(usage.CacheCreationInputTokens, 0)
 }
 
+// decodeAnthropicThinking reverses encodeAnthropicThinking. The caller checks
+// the envelope prefix; signature validity stays with the upstream.
+func decodeAnthropicThinking(encrypted string) (AnthropicContentBlock, error) {
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(encrypted, anthropicThinkingEnvelopePrefix))
+	if err != nil {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic thinking envelope: %w", err)
+	}
+	var block AnthropicContentBlock
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic thinking block: %w", err)
+	}
+	if (block.Type != "thinking" || block.Signature == "") && (block.Type != "redacted_thinking" || block.Data == "") {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic signed thinking block")
+	}
+	return block, nil
+}
+
 // AnthropicToResponsesResponse converts an Anthropic Messages response into a
 // Responses API response. This is the reverse of ResponsesToAnthropic and
 // enables Anthropic upstream responses to be returned in OpenAI Responses format.
@@ -145,22 +162,23 @@ func AnthropicToResponsesResponseWithCustomTools(resp *AnthropicResponse, custom
 		})
 	}
 
+	stopReason := AnthropicStopReasonString(resp.StopReason)
+	out.Status, out.IncompleteDetails = anthropicResponsesStreamTerminalState(stopReason)
+
 	if len(outputs) == 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type:    "message",
-			ID:      generateItemID(),
-			Role:    "assistant",
-			Content: []ResponsesContentPart{{Type: "output_text", Text: ""}},
-			Status:  "completed",
-		})
+		if stopReason == "refusal" {
+			outputs = []ResponsesOutput{}
+		} else {
+			outputs = append(outputs, ResponsesOutput{
+				Type:    "message",
+				ID:      generateItemID(),
+				Role:    "assistant",
+				Content: []ResponsesContentPart{{Type: "output_text", Text: ""}},
+				Status:  "completed",
+			})
+		}
 	}
 	out.Output = outputs
-
-	// Map stop_reason → status
-	out.Status = anthropicStopReasonToResponsesStatus(AnthropicStopReasonString(resp.StopReason), resp.Content)
-	if out.Status == "incomplete" {
-		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-	}
 
 	// Usage
 	// Anthropic's input_tokens excludes cache_read/cache_creation, while OpenAI
@@ -197,20 +215,6 @@ func responsesReasoningTokensDetails(thinkingTokens, outputTokens int) *Response
 		return nil
 	}
 	return &ResponsesOutputTokensDetails{ReasoningTokens: reasoningTokens}
-}
-
-// anthropicStopReasonToResponsesStatus maps Anthropic stop_reason to Responses status.
-// model_context_window_exceeded (context full) is reported like max_tokens, as
-// incomplete/max_output_tokens, so Responses/Chat clients can trigger compaction.
-func anthropicStopReasonToResponsesStatus(stopReason string, blocks []AnthropicContentBlock) string {
-	switch stopReason {
-	case "max_tokens", "model_context_window_exceeded":
-		return "incomplete"
-	case "end_turn", "tool_use", "stop_sequence":
-		return "completed"
-	default:
-		return "completed"
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +263,7 @@ type AnthropicEventToResponsesState struct {
 	CurrentContent             []ResponsesContentPart // message
 	CurrentAnnotations         []ResponsesAnnotation  // current open output_text part
 	textPartOpen               bool
-	CurrentSummary             string                 // reasoning
+	CurrentSummary             string // reasoning
 	CurrentThinking            AnthropicContentBlock
 	PreserveThinkingSignatures bool
 	textAccumBuffer            *strings.Builder
@@ -872,10 +876,14 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 // --- helper functions ---
 
 func anthropicResponsesStreamTerminalState(stopReason string) (string, *ResponsesIncompleteDetails) {
-	if stopReason == "max_tokens" || stopReason == "model_context_window_exceeded" {
+	switch strings.TrimSpace(stopReason) {
+	case "max_tokens", "model_context_window_exceeded":
 		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "refusal":
+		return "incomplete", &ResponsesIncompleteDetails{Reason: "content_filter"}
+	default:
+		return "completed", nil
 	}
-	return "completed", nil
 }
 
 // seedToolArguments normalizes a tool_use content block's inline input into a
