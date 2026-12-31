@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 const (
@@ -69,6 +71,9 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 		return "", errors.New("not a codebuddy oauth account")
 	}
 
+	if codeBuddyReauthCooling(account) {
+		return "", errOAuthRefreshAccountStateChanged
+	}
 	originalRefresh := account.GetCodeBuddyRefreshToken()
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	cacheKey := CodeBuddyTokenCacheKey(account)
@@ -119,7 +124,7 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 			account = result.Account
 			expiresAt = account.GetCredentialAsTime("expires_at")
 			if result.Refreshed {
-				clearCodeBuddyForceTokenRefresh(ctx, p.accountRepo, account, "request_path_success")
+				p.clearRefreshCooldown(ctx, account)
 			}
 		}
 	}
@@ -155,9 +160,6 @@ func (e codeBuddyForceRefreshExecutor) NeedsRefresh(account *Account, _ time.Dur
 	return true
 }
 
-// ForceRefreshAccessToken evicts any cached access_token and forces a locked
-// CodeBuddy OAuth token refresh after an upstream 401 on non-gateway paths
-// (such as check-in or quota fetch).
 func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, account *Account, failedAccessToken, reason string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -169,17 +171,18 @@ func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, ac
 		return "", errors.New("not a codebuddy oauth account")
 	}
 
-	cacheKey := CodeBuddyTokenCacheKey(account)
-	if p.tokenCache != nil {
-		_ = p.tokenCache.DeleteAccessToken(ctx, cacheKey)
+	if codeBuddyReauthCooling(account) {
+		return "", errOAuthRefreshAccountStateChanged
 	}
+	cacheKey := CodeBuddyTokenCacheKey(account)
 	originalRefresh := account.GetCodeBuddyRefreshToken()
 	if strings.TrimSpace(originalRefresh) == "" {
 		return "", errors.New("codebuddy access_token rejected and refresh_token is missing")
 	}
 	if p.refreshAPI == nil || p.executor == nil {
-		p.markForceTokenRefresh(ctx, account, reason)
-		return "", errors.New("codebuddy refresh service unavailable")
+		err := errors.New("codebuddy refresh service unavailable")
+		p.markRefreshFailure(account, err, reason)
+		return "", err
 	}
 
 	refreshCtx, cancel := context.WithTimeout(ctx, codeBuddyRequestRefreshTimeout)
@@ -197,10 +200,7 @@ func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, ac
 			return "", errOAuthRefreshAccountStateChanged
 		}
 		if result != nil && result.Account != nil {
-			if !isNonRetryableRefreshError(err) {
-				p.markForceTokenRefresh(context.Background(), result.Account, reason)
-			}
-			p.markTempUnschedulable(result.Account, err)
+			p.markRefreshFailure(result.Account, err, reason)
 		}
 		return "", codeBuddyRequestRefreshError{cause: err}
 	}
@@ -211,7 +211,7 @@ func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, ac
 		account = result.Account
 	}
 	if result.Refreshed {
-		clearCodeBuddyForceTokenRefresh(ctx, p.accountRepo, account, "force_refresh_success")
+		p.clearRefreshCooldown(ctx, account)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -219,23 +219,11 @@ func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, ac
 	return p.finalizeAccessToken(ctx, account, originalRefresh, cacheKey, account.GetCredentialAsTime("expires_at"))
 }
 
-func (p *CodeBuddyTokenProvider) markForceTokenRefresh(ctx context.Context, account *Account, reason string) {
-	if p == nil || p.accountRepo == nil || account == nil {
-		return
-	}
-	if strings.TrimSpace(reason) == "" {
-		reason = "401_invalid"
-	}
-	extraUpdates := codeBuddyForceTokenRefreshExtra(reason)
-	if err := p.accountRepo.UpdateExtra(ctx, account.ID, extraUpdates); err != nil {
-		slog.Warn(codeBuddyTokenProviderLogComponent+".force_refresh_mark_failed", "account_id", account.ID, "reason", reason, "error", err)
-		return
-	}
-	if account.Extra == nil {
-		account.Extra = make(map[string]any, len(extraUpdates))
-	}
-	for k, v := range extraUpdates {
-		account.Extra[k] = v
+func (p *CodeBuddyTokenProvider) clearRefreshCooldown(ctx context.Context, account *Account) {
+	if account != nil && account.TempUnschedulableUntil == nil && p.tempUnschedCache != nil {
+		if err := p.tempUnschedCache.DeleteTempUnsched(ctx, account.ID); err != nil {
+			slog.Warn(codeBuddyTokenProviderLogComponent+".cooldown_clear_failed", "account_id", account.ID, "error", err)
+		}
 	}
 }
 
@@ -281,28 +269,34 @@ func (p *CodeBuddyTokenProvider) finalizeAccessToken(ctx context.Context, accoun
 }
 
 func (p *CodeBuddyTokenProvider) markTempUnschedulable(account *Account, refreshErr error) {
+	p.markRefreshFailure(account, refreshErr, "")
+}
+
+func (p *CodeBuddyTokenProvider) markRefreshFailure(account *Account, refreshErr error, forceReason string) {
 	if p == nil || p.accountRepo == nil || account == nil {
 		return
 	}
-	writes, ok := conditionalRefreshFailureWrites(p.accountRepo, account)
-	if !ok {
+	bgCtx, cancel := context.WithTimeout(context.Background(), defaultRefreshPostPersistCleanupTimeout)
+	defer cancel()
+	if isNonRetryableRefreshError(refreshErr) {
+		applied, err := markCodeBuddyReauthRequired(bgCtx, p.accountRepo, p.tempUnschedCache, account, infraerrors.Reason(refreshErr))
+		if err != nil {
+			slog.Warn(codeBuddyTokenProviderLogComponent+".reauth_failed", "account_id", account.ID, "error", err)
+		} else if applied && p.tokenCache != nil {
+			if err := p.tokenCache.DeleteAccessToken(bgCtx, CodeBuddyTokenCacheKey(account)); err != nil {
+				slog.Warn(codeBuddyTokenProviderLogComponent+".invalidation_failed", "account_id", account.ID, "error", err)
+			}
+		}
 		return
 	}
 	now := time.Now()
 	until := now.Add(tokenRefreshTempUnschedDuration)
-	if isNonRetryableRefreshError(refreshErr) {
-		bgCtx := context.Background()
-		applied, err := writes.setError(bgCtx, account.ID, account.Credentials, account.ProxyID, "codebuddy token refresh failed (non-retryable)")
-		if err != nil {
-			slog.Warn(codeBuddyTokenProviderLogComponent+".set_error_status_failed", "account_id", account.ID, "error", err)
-		} else if applied {
-			clearCodeBuddyForceTokenRefresh(bgCtx, p.accountRepo, account, "non_retryable")
-		}
-		return
-	}
 	reason := "codebuddy token refresh failed on request path"
-	bgCtx := context.Background()
-	applied, err := writes.setCooldown(bgCtx, account.ID, account.Credentials, account.ProxyID, until, reason)
+	var updates map[string]any
+	if forceReason != "" {
+		updates = codeBuddyForceTokenRefreshExtra(forceReason)
+	}
+	applied, err := setCodeBuddyCooldown(bgCtx, p.accountRepo, account, until, reason, updates)
 	if err != nil {
 		slog.Warn(codeBuddyTokenProviderLogComponent+".set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
 	}

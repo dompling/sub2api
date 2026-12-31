@@ -239,6 +239,17 @@ func (r *codeBuddyFailureRepo) SetCodeBuddyOAuthRefreshTempUnschedulableIfCreden
 	return true, r.SetTempUnschedulable(ctx, id, until, reason)
 }
 
+func (r *codeBuddyFailureRepo) SetCodeBuddyCooldownIfUnchanged(ctx context.Context, id int64, credentials map[string]any, proxy *int64, until time.Time, reason string, extra map[string]any) (bool, error) {
+	if !r.matches(id, credentials, proxy) {
+		return false, nil
+	}
+	if err := r.SetTempUnschedulable(ctx, id, until, reason); err != nil {
+		return false, err
+	}
+	r.accountsByID[id].TempUnschedulableUntil = &until
+	return true, r.UpdateExtra(ctx, id, extra)
+}
+
 func TestCodeBuddyTokenProviderLateFailureSkipsReauthorizedAccount(t *testing.T) {
 	attempted := codeBuddyTokenAccountForTest()
 	current := snapshotOAuthRefreshAccount(attempted)
@@ -379,7 +390,7 @@ func TestCodeBuddyTokenProviderForceRefreshAccessToken(t *testing.T) {
 		require.Equal(t, "quota_401", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
 	})
 
-	t.Run("non_retryable_failure_sets_error_and_clears_force_flag", func(t *testing.T) {
+	t.Run("non_retryable_failure_requires_reauth_without_disabling", func(t *testing.T) {
 		account := codeBuddyTokenAccountForTest()
 		account.Credentials["access_token"] = "rejected-token"
 		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
@@ -396,8 +407,11 @@ func TestCodeBuddyTokenProviderForceRefreshAccessToken(t *testing.T) {
 		token, err := provider.ForceRefreshAccessToken(context.Background(), account, "rejected-token", "checkin_401")
 		require.Error(t, err)
 		require.Empty(t, token)
-		require.Equal(t, 1, repo.setErrorCalls)
-		require.Zero(t, repo.setTempUnschedCalls)
+		require.Zero(t, repo.setErrorCalls)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
+		require.True(t, account.getExtraBool(codeBuddyReauthRequiredExtraKey))
+		require.Equal(t, []string{CodeBuddyTokenCacheKey(account)}, cache.deletedKeys)
+		require.WithinDuration(t, time.Now().Add(codeBuddyReauthCooldown), repo.lastTempUnschedUntil, 5*time.Second)
 		require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
 	})
 }
@@ -452,8 +466,53 @@ func TestTokenRefreshServiceCodeBuddyForceRefreshLifecycle(t *testing.T) {
 	})
 }
 
+func TestCodeBuddyReauthBlocksAutomaticRenewal(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	account.Extra = codeBuddyForceTokenRefreshExtra("401")
+	account.Extra[codeBuddyReauthRequiredExtraKey] = true
+	until := time.Now().Add(time.Hour)
+	account.TempUnschedulableUntil = &until
+	refresher := NewCodeBuddyTokenRefresher(nil)
+	require.False(t, refresher.NeedsRefresh(account, time.Hour))
+	repo := &codeBuddyFailureRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+	cache := &grokTokenCacheForProviderTest{lockResult: true, token: "cached"}
+	executor := &refreshAPIExecutorStub{needsRefresh: true}
+	provider := NewCodeBuddyTokenProvider(repo, cache)
+	provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+	_, err := provider.GetAccessToken(context.Background(), account)
+	require.Error(t, err)
+	stale := snapshotOAuthRefreshAccount(account)
+	stale.Extra = nil
+	_, err = provider.ForceRefreshAccessToken(context.Background(), stale, "rejected", "401")
+	require.Error(t, err)
+	require.Zero(t, executor.refreshCalls)
+	until = time.Now().Add(-time.Minute)
+	require.True(t, refresher.NeedsRefresh(account, time.Hour))
+}
+
+func TestCodeBuddyReauthOnlyClearsOnRotation(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	account.Extra = codeBuddyReauthRequiredExtra("CODEBUDDY_REFRESH_DENIED")
+	repo := &codeBuddyFailureRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+	rotated := shallowCopyMap(account.Credentials)
+	rotated["access_token"] = "new-access"
+	cache := &grokTokenCacheForProviderTest{lockResult: true}
+	provider := NewCodeBuddyTokenProvider(repo, cache)
+	provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), &refreshAPIExecutorStub{credentials: rotated})
+	admin := &adminServiceImpl{accountRepo: repo, codeBuddyTokenProvider: provider}
+	current, err := admin.RefreshCodeBuddyAccount(context.Background(), account)
+	require.NoError(t, err)
+	require.False(t, current.getExtraBool(codeBuddyReauthRequiredExtraKey))
+	require.True(t, isNonRetryableRefreshError(infraerrors.New(502, "CODEBUDDY_REFRESH_REVOKED", "revoked")))
+}
+
 func TestDuplicateAccountExtraDropsCodeBuddyForceRefreshKeys(t *testing.T) {
 	cloned, err := duplicateAccountExtra(map[string]any{
+		codeBuddyReauthRequiredExtraKey:          true,
+		codeBuddyReauthRequiredReasonExtraKey:    "denied",
+		codeBuddyReauthRequiredAtExtraKey:        "now",
 		codeBuddyForceTokenRefreshExtraKey:       true,
 		codeBuddyForceTokenRefreshReasonExtraKey: "401_invalid",
 		codeBuddyForceTokenRefreshAtExtraKey:     "2026-12-31T00:00:00Z",

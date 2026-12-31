@@ -1031,26 +1031,18 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 
 		// 不可重试错误（invalid_grant/invalid_client 等）直接标记 error 状态并返回
 		if isNonRetryableRefreshError(err) {
-			if account.IsCodeBuddyOAuth() && markCodeBuddyReauthRequired(ctx, s.accountRepo, account, infraerrors.Reason(err)) {
-				s.notifyAccountSchedulingBlocked(account, time.Now().Add(codeBuddyReauthCooldown), "codebuddy_reauth_required")
-				if s.tempUnschedCache != nil {
-					state := &TempUnschedState{
-						UntilUnix:       time.Now().Add(codeBuddyReauthCooldown).Unix(),
-						TriggeredAtUnix: time.Now().Unix(),
-						ErrorMessage:    "CodeBuddy OAuth reauthorization required",
-					}
-					if cacheErr := s.tempUnschedCache.SetTempUnsched(ctx, account.ID, state); cacheErr != nil {
-						slog.Warn("codebuddy_reauth_required.temp_unsched_cache_set_failed", "account_id", account.ID, "error", cacheErr)
-					}
+			if account.IsCodeBuddyOAuth() {
+				applied, writeErr := markCodeBuddyReauthRequired(ctx, s.accountRepo, s.tempUnschedCache, account, infraerrors.Reason(err))
+				if writeErr != nil {
+					return &providerCycleContainmentRefreshError{err: writeErr}
 				}
-				return &accountPermanentRefreshError{
-					err:                     err,
-					persistentlyBlocked:     true,
-					cacheInvalidationFailed: false,
+				if applied {
+					s.notifyAccountSchedulingBlocked(account, time.Now().Add(codeBuddyReauthCooldown), "codebuddy_reauth_required")
 				}
+				return &accountPermanentRefreshError{err: err, persistentlyBlocked: applied}
 			}
 			errorMsg := "Token refresh failed (non-retryable): " + logredact.RedactText(err.Error())
-			guardFailure := account.IsGrokOAuth() || account.IsCodeBuddyOAuth()
+			guardFailure := account.IsGrokOAuth()
 			// Grok 走条件置错，可能因凭据已变而跳过，通知推迟到确认落库之后。
 			if !guardFailure {
 				s.notifyAccountSchedulingBlocked(account, time.Time{}, "token_refresh_non_retryable")
@@ -1092,7 +1084,6 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 					}
 				}
 			} else if guardFailure && persistentlyBlocked {
-				s.clearCodeBuddyForceTokenRefresh(ctx, account, "non_retryable")
 				s.notifyAccountSchedulingBlocked(account, time.Time{}, "token_refresh_non_retryable")
 			}
 			cacheInvalidationFailed := false
@@ -1226,7 +1217,6 @@ func (s *TokenRefreshService) retryBackoff(accountID int64, attempt int) time.Du
 // postRefreshActions 刷新成功后的后续动作（清除错误状态、缓存失效、调度器同步等）
 func (s *TokenRefreshService) postRefreshActions(ctx context.Context, account *Account) {
 	s.clearAntigravityForceTokenRefresh(ctx, account, "success")
-	s.clearCodeBuddyForceTokenRefresh(ctx, account, "success")
 
 	// Antigravity 账户：如果之前是因为缺少 project_id 而标记为 error，现在成功获取到了，清除错误状态
 	if account.Platform == PlatformAntigravity &&
@@ -1243,14 +1233,16 @@ func (s *TokenRefreshService) postRefreshActions(ctx context.Context, account *A
 		}
 	}
 	// 刷新成功后清除临时不可调度状态（处理 OAuth 401 恢复场景）
-	if account.TempUnschedulableUntil != nil && time.Now().Before(*account.TempUnschedulableUntil) {
-		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
-			slog.Warn("token_refresh.clear_temp_unschedulable_failed",
-				"account_id", account.ID,
-				"error", clearErr,
-			)
+	clearCooldown := account.TempUnschedulableUntil != nil && time.Now().Before(*account.TempUnschedulableUntil)
+	if account.IsCodeBuddyOAuth() {
+		clearCooldown = account.TempUnschedulableUntil == nil
+	}
+	if clearCooldown {
+		if account.IsCodeBuddyOAuth() {
+			s.notifyAccountSchedulingBlockCleared(account.ID)
+		} else if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
+			slog.Warn("token_refresh.clear_temp_unschedulable_failed", "account_id", account.ID, "error", clearErr)
 		} else {
-			slog.Info("token_refresh.cleared_temp_unschedulable", "account_id", account.ID)
 			s.notifyAccountSchedulingBlockCleared(account.ID)
 		}
 		// 同步清除 Redis 缓存，避免调度器读到过期的临时不可调度状态
@@ -1309,13 +1301,6 @@ func (s *TokenRefreshService) postRefreshStateSync(ctx context.Context, account 
 			slog.Debug("token_refresh.scheduler_cache_synced", "account_id", account.ID)
 		}
 	}
-}
-
-func (s *TokenRefreshService) clearCodeBuddyForceTokenRefresh(ctx context.Context, account *Account, outcome string) {
-	if s == nil {
-		return
-	}
-	clearCodeBuddyForceTokenRefresh(ctx, s.accountRepo, account, outcome)
 }
 
 func (s *TokenRefreshService) clearAntigravityForceTokenRefresh(ctx context.Context, account *Account, outcome string) {
@@ -1488,7 +1473,7 @@ func isNonRetryableRefreshError(err error) bool {
 		return false
 	}
 	switch infraerrors.Reason(err) {
-	case "CODEBUDDY_REFRESH_DENIED", "CODEBUDDY_REFRESH_EXPIRED":
+	case "CODEBUDDY_REFRESH_DENIED", "CODEBUDDY_REFRESH_EXPIRED", "CODEBUDDY_REFRESH_REVOKED":
 		return true
 	}
 	var kiroInvalidGrant *kiropkg.RefreshTokenInvalidError

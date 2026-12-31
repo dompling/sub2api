@@ -1821,5 +1821,18 @@ func (r *tokenRefreshAccountRepo) UpdateCodeBuddyOAuthCredentialsIfUnchanged(ctx
 	if a == nil || !a.IsCodeBuddyOAuth() || !reflect.DeepEqual(expected, a.Credentials) || !reflect.DeepEqual(proxy, a.ProxyID) {
 		return false, nil
 	}
-	return true, r.UpdateCredentials(ctx, id, credentials)
+	if err := r.UpdateCredentials(ctx, id, credentials); err != nil {
+		return false, err
+	}
+	if a.TempUnschedulableUntil != nil {
+		a.TempUnschedulableUntil = nil
+		r.clearTempCalls++
+	}
+	if accountNeedsCodeBuddyForceTokenRefresh(a) || a.getExtraBool(codeBuddyReauthRequiredExtraKey) {
+		return true, r.UpdateExtra(ctx, id, map[string]any{
+			codeBuddyForceTokenRefreshExtraKey: false, codeBuddyForceTokenRefreshReasonExtraKey: "",
+			codeBuddyReauthRequiredExtraKey: false,
+		})
+	}
+	return true, nil
 }

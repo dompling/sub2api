@@ -482,6 +482,30 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		}
 		// OAuth 账号在 401 错误时临时不可调度（给 token 刷新窗口）；非 OAuth 账号保持原有 SetError 行为。
 		if authAccount.Type == AccountTypeOAuth {
+			if authAccount.IsCodeBuddyOAuth() && strings.TrimSpace(authAccount.GetCodeBuddyRefreshToken()) != "" {
+				minutes := s.cfg.RateLimit.OAuth401CooldownMinutes
+				if minutes <= 0 {
+					minutes = 10
+				}
+				until := time.Now().Add(time.Duration(minutes) * time.Minute)
+				message := "Authentication failed (401): invalid or expired credentials"
+				updates := codeBuddyForceTokenRefreshExtra("upstream_401")
+				applied, err := setCodeBuddyCooldown(ctx, s.accountRepo, authAccount, until, message, updates)
+				if err != nil {
+					slog.Warn("codebuddy_401_force_refresh_mark_failed", "account_id", authAccount.ID, "error", err)
+				} else if applied {
+					slog.Info("codebuddy_401_force_refresh_marked", "account_id", authAccount.ID, "token_version", authAccount.GetCredentialAsInt64("_token_version"), "until", until)
+					if s.tokenCacheInvalidator != nil {
+						if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
+							slog.Warn("codebuddy_401_cache_invalidation_failed", "account_id", authAccount.ID, "error", err)
+						}
+					}
+					s.notifyAccountSchedulingBlocked(authAccount, until, "oauth_401")
+				} else {
+					slog.Debug("codebuddy_401_skipped_changed_or_cooling", "account_id", authAccount.ID)
+				}
+				return true
+			}
 			// 1. 失效缓存
 			if s.tokenCacheInvalidator != nil {
 				if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
@@ -524,20 +548,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 						authAccount.Extra[k] = v
 					}
 					slog.Info("antigravity_401_force_refresh_marked", "account_id", authAccount.ID)
-				}
-			}
-			if authAccount.Platform == PlatformCodeBuddy {
-				extraUpdates := codeBuddyForceTokenRefreshExtra("401_invalid")
-				if err := s.accountRepo.UpdateExtra(ctx, authAccount.ID, extraUpdates); err != nil {
-					slog.Warn("codebuddy_401_force_refresh_mark_failed", "account_id", authAccount.ID, "error", err)
-				} else {
-					if authAccount.Extra == nil {
-						authAccount.Extra = make(map[string]any, len(extraUpdates))
-					}
-					for k, v := range extraUpdates {
-						authAccount.Extra[k] = v
-					}
-					slog.Info("codebuddy_401_force_refresh_marked", "account_id", authAccount.ID)
 				}
 			}
 			cooldownMinutes := s.cfg.RateLimit.OAuth401CooldownMinutes
@@ -1096,7 +1106,13 @@ func (s *RateLimitService) handleCodeBuddy403(ctx context.Context, account *Acco
 	var count int64
 	if s.openAI403CounterCache != nil {
 		var err error
-		count, err = s.openAI403CounterCache.IncrementOpenAI403Count(ctx, account.ID, openAI403CounterWindowMinutes)
+		if counter, ok := s.openAI403CounterCache.(interface {
+			IncrementCodeBuddy403Count(context.Context, int64, int, int) (int64, error)
+		}); ok {
+			count, err = counter.IncrementCodeBuddy403Count(ctx, account.ID, openAI403CounterWindowMinutes, openAI403CooldownMinutesDefault)
+		} else {
+			count, err = s.openAI403CounterCache.IncrementOpenAI403Count(ctx, account.ID, openAI403CounterWindowMinutes)
+		}
 		if err != nil {
 			slog.Warn("codebuddy_403_increment_failed", "account_id", account.ID, "error", err)
 		} else if count >= openAI403DisableThreshold {
@@ -1115,7 +1131,6 @@ func (s *RateLimitService) handleCodeBuddy403(ctx context.Context, account *Acco
 	s.notifyAccountSchedulingBlocked(account, until, "codebuddy_403_temp")
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
 		slog.Warn("codebuddy_403_set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
-		s.handleAuthError(ctx, account, msg)
 		return true
 	}
 	if s.tempUnschedCache != nil {
@@ -1138,10 +1153,6 @@ func (s *RateLimitService) handleCodeBuddy403(ctx context.Context, account *Acco
 	return true
 }
 
-// isCodeBuddyPermanent403 identifies unambiguous account-level termination or
-// revoked-credential 403 signals. Broad policy/rate wording (such as generic
-// "violation" or "terms of service") is intentionally excluded so transient 403s
-// go through bounded cooldown escalation instead of immediate permanent disable.
 func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
 	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(responseBody)))
 	switch errCode {
@@ -1152,17 +1163,14 @@ func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
 		"account_deactivated",
 		"user_suspended",
 		"user_banned",
-		"user_disabled",
-		"token_revoked",
-		"token_invalidated",
-		"invalid_client",
-		"unauthorized_client",
-		"organization_disabled",
-		"workspace_deactivated":
+		"user_disabled":
 		return true
 	}
 
-	combined := strings.ToLower(strings.TrimSpace(upstreamMsg + " " + string(responseBody)))
+	if upstreamMsg == "" {
+		upstreamMsg = gjson.GetBytes(responseBody, "msg").String()
+	}
+	combined := strings.ToLower(strings.TrimSpace(upstreamMsg))
 	if combined == "" {
 		return false
 	}
@@ -1180,14 +1188,6 @@ func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
 		"user suspended",
 		"user banned",
 		"user disabled",
-		"token_revoked",
-		"token revoked",
-		"token_invalidated",
-		"invalid_client",
-		"unauthorized_client",
-		"organization disabled",
-		"organization has been disabled",
-		"workspace deactivated",
 		"账号已封禁",
 		"账户已封禁",
 		"账号封禁",

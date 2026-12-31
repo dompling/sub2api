@@ -255,6 +255,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		}
 		return &OAuthRefreshResult{Account: freshAccount}, nil
 	}
+	if !manualCodeBuddy && codeBuddyReauthCooling(freshAccount) {
+		if requestPath {
+			return nil, errOAuthRefreshAccountStateChanged
+		}
+		return &OAuthRefreshResult{Account: freshAccount}, nil
+	}
 	if requestPath && freshAccount.Platform == PlatformGrok {
 		if eligibilityErr := grokOAuthRequestAccountEligibilityError(freshAccount); eligibilityErr != nil {
 			return nil, withGrokCredentialFailureSnapshot(eligibilityErr, freshAccount)
@@ -605,7 +611,7 @@ func (s *adminServiceImpl) RefreshCodeBuddyAccount(ctx context.Context, account 
 	if !result.Refreshed {
 		return nil, errOAuthRefreshAccountStateChanged
 	}
-	clearCodeBuddyForceTokenRefresh(ctx, s.accountRepo, result.Account, "manual_success")
+	provider.clearRefreshCooldown(ctx, result.Account)
 	return result.Account, nil
 }
 

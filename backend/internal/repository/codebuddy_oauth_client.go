@@ -248,6 +248,14 @@ func (c *codebuddyOAuthClient) RefreshTokenWithOptions(ctx context.Context, refr
 	}
 	// Never interpolate upstream text: it can echo credentials or contain
 	// markers that the shared refresh service interprets as permanent failures.
+	var env struct {
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	decodeErr := json.Unmarshal(resp.Bytes(), &env)
+	if (resp.IsSuccessState() || resp.StatusCode == http.StatusUnauthorized) && decodeErr == nil && env.Code != nil && *env.Code == 12153 {
+		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_REFRESH_REVOKED", "renewal failed: upstream code 12153")
+	}
 	if !resp.IsSuccessState() {
 		reason := "CODEBUDDY_REQUEST_FAILED"
 		switch resp.StatusCode {
@@ -260,11 +268,7 @@ func (c *codebuddyOAuthClient) RefreshTokenWithOptions(ctx context.Context, refr
 		}
 		return nil, infraerrors.Newf(http.StatusBadGateway, reason, "renewal failed: upstream status %d", resp.StatusCode)
 	}
-	var env struct {
-		Code *int            `json:"code"`
-		Data json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Bytes(), &env); err != nil || env.Code == nil {
+	if decodeErr != nil || env.Code == nil {
 		return nil, infraerrors.New(http.StatusBadGateway, "CODEBUDDY_BAD_RESPONSE", "invalid renewal response")
 	}
 	if *env.Code != 0 {

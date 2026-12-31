@@ -77,6 +77,9 @@ func TestCodeBuddyRenewalErrors(t *testing.T) {
 		body, reason string
 	}{
 		{"denied", 401, "synthetic-secret", "CODEBUDDY_REFRESH_DENIED"},
+		{"revoked", 200, `{"code":12153,"msg":"synthetic-secret"}`, "CODEBUDDY_REFRESH_REVOKED"},
+		{"revoked unauthorized", 401, `{"code":12153}`, "CODEBUDDY_REFRESH_REVOKED"},
+		{"unknown auth code", 200, `{"code":12151}`, "CODEBUDDY_API_ERROR"},
 		{"edge forbidden", 403, "synthetic-secret", "CODEBUDDY_REFRESH_FORBIDDEN"},
 		{"limited", 429, "invalid_grant synthetic-secret", "CODEBUDDY_REFRESH_RATE_LIMITED"},
 		{"upstream", 503, "invalid_grant synthetic-secret", "CODEBUDDY_REQUEST_FAILED"},

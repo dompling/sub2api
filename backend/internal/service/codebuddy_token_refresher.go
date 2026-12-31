@@ -44,7 +44,7 @@ func (r *CodeBuddyTokenRefresher) CanRefresh(account *Account) bool {
 }
 
 func (r *CodeBuddyTokenRefresher) NeedsRefresh(account *Account, refreshWindow time.Duration) bool {
-	if account == nil || strings.TrimSpace(account.GetCodeBuddyRefreshToken()) == "" {
+	if account == nil || codeBuddyReauthCooling(account) || strings.TrimSpace(account.GetCodeBuddyRefreshToken()) == "" {
 		return false
 	}
 	if accountNeedsCodeBuddyForceTokenRefresh(account) {
@@ -58,6 +58,12 @@ func (r *CodeBuddyTokenRefresher) NeedsRefresh(account *Account, refreshWindow t
 		refreshWindow = codeBuddyTokenRefreshSkew
 	}
 	return time.Until(*expiresAt) < refreshWindow
+}
+
+func codeBuddyReauthCooling(account *Account) bool {
+	return account != nil && account.IsCodeBuddyOAuth() && account.TempUnschedulableUntil != nil &&
+		time.Now().Before(*account.TempUnschedulableUntil) &&
+		(account.getExtraBool(codeBuddyReauthRequiredExtraKey) || strings.HasPrefix(account.TempUnschedulableReason, "CodeBuddy OAuth reauthorization required:"))
 }
 
 func accountNeedsCodeBuddyForceTokenRefresh(account *Account) bool {
@@ -75,81 +81,45 @@ func codeBuddyForceTokenRefreshExtra(reason string) map[string]any {
 	}
 }
 
-func clearCodeBuddyForceTokenRefreshExtra() map[string]any {
+func codeBuddyReauthRequiredExtra(reason string) map[string]any {
 	return map[string]any{
 		codeBuddyForceTokenRefreshExtraKey:       false,
 		codeBuddyForceTokenRefreshReasonExtraKey: "",
 		codeBuddyForceTokenRefreshAtExtraKey:     "",
-		codeBuddyReauthRequiredExtraKey:          false,
-		codeBuddyReauthRequiredReasonExtraKey:    "",
-		codeBuddyReauthRequiredAtExtraKey:        "",
+		codeBuddyReauthRequiredExtraKey:          true,
+		codeBuddyReauthRequiredReasonExtraKey:    reason,
+		codeBuddyReauthRequiredAtExtraKey:        time.Now().UTC().Format(time.RFC3339),
 	}
 }
 
-func codeBuddyReauthRequiredExtra(reason string) map[string]any {
-	return map[string]any{
-		codeBuddyReauthRequiredExtraKey:       true,
-		codeBuddyReauthRequiredReasonExtraKey: reason,
-		codeBuddyReauthRequiredAtExtraKey:     time.Now().UTC().Format(time.RFC3339),
-	}
+type codeBuddyCooldownRepository interface {
+	SetCodeBuddyCooldownIfUnchanged(context.Context, int64, map[string]any, *int64, time.Time, string, map[string]any) (bool, error)
 }
 
-// markCodeBuddyReauthRequired flags a CodeBuddy OAuth account for
-// re-authorization and applies an extended cooldown via the conditional
-// repository write so a concurrent token rotation is never overwritten.
-func markCodeBuddyReauthRequired(ctx context.Context, accountRepo AccountRepository, account *Account, reason string) bool {
-	if accountRepo == nil || account == nil || !account.IsCodeBuddyOAuth() {
-		return false
-	}
-	writes, ok := conditionalRefreshFailureWrites(accountRepo, account)
+func setCodeBuddyCooldown(ctx context.Context, repo AccountRepository, account *Account, until time.Time, reason string, extra map[string]any) (bool, error) {
+	writer, ok := repo.(codeBuddyCooldownRepository)
 	if !ok {
-		return false
+		return false, errors.New("CodeBuddy conditional cooldown repository unavailable")
 	}
-	until := time.Now().Add(codeBuddyReauthCooldown)
-	reauthReason := "CodeBuddy OAuth reauthorization required: " + reason
-	applied, err := writes.setCooldown(ctx, account.ID, account.Credentials, account.ProxyID, until, reauthReason)
-	if err != nil {
-		slog.Warn("codebuddy_reauth_required.cooldown_failed", "account_id", account.ID, "error", err)
-		return false
+	return writer.SetCodeBuddyCooldownIfUnchanged(ctx, account.ID, account.Credentials, account.ProxyID, until, reason, extra)
+}
+
+func markCodeBuddyReauthRequired(ctx context.Context, repo AccountRepository, cache TempUnschedCache, account *Account, reason string) (bool, error) {
+	now := time.Now()
+	until := now.Add(codeBuddyReauthCooldown)
+	message := "CodeBuddy OAuth reauthorization required: " + reason
+	applied, err := setCodeBuddyCooldown(ctx, repo, account, until, message, codeBuddyReauthRequiredExtra(reason))
+	if err != nil || !applied {
+		return false, err
 	}
-	if !applied {
-		slog.Info("codebuddy_reauth_required.skipped_stale_credentials", "account_id", account.ID)
-		return false
-	}
-	extraUpdates := codeBuddyReauthRequiredExtra(reason)
-	if err := accountRepo.UpdateExtra(ctx, account.ID, extraUpdates); err != nil {
-		slog.Warn("codebuddy_reauth_required.extra_failed", "account_id", account.ID, "error", err)
-	} else if account.Extra != nil {
-		for k, v := range extraUpdates {
-			account.Extra[k] = v
+	if cache != nil {
+		state := &TempUnschedState{UntilUnix: until.Unix(), TriggeredAtUnix: now.Unix(), ErrorMessage: message}
+		if err := cache.SetTempUnsched(ctx, account.ID, state); err != nil {
+			slog.Warn("codebuddy_reauth_required.cache_failed", "account_id", account.ID, "error", err)
 		}
 	}
 	slog.Warn("codebuddy_reauth_required.marked", "account_id", account.ID, "reason", reason, "until", until)
-	return true
-}
-
-func clearCodeBuddyForceTokenRefresh(ctx context.Context, accountRepo AccountRepository, account *Account, outcome string) {
-	if accountRepo == nil || account == nil || !accountNeedsCodeBuddyForceTokenRefresh(account) {
-		return
-	}
-	updates := clearCodeBuddyForceTokenRefreshExtra()
-	if err := accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
-		slog.Warn("token_refresh.clear_codebuddy_force_refresh_failed",
-			"account_id", account.ID,
-			"outcome", outcome,
-			"error", err,
-		)
-		return
-	}
-	if account.Extra != nil {
-		for k, v := range updates {
-			account.Extra[k] = v
-		}
-	}
-	slog.Info("token_refresh.cleared_codebuddy_force_refresh",
-		"account_id", account.ID,
-		"outcome", outcome,
-	)
+	return true, nil
 }
 
 func (r *CodeBuddyTokenRefresher) Refresh(ctx context.Context, account *Account) (map[string]any, error) {

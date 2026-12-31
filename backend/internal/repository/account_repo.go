@@ -1703,10 +1703,21 @@ func (r *accountRepository) updateOAuthCredentialsIfUnchanged(
 	if err != nil {
 		return false, err
 	}
+	reset := ""
+	if platform == service.PlatformCodeBuddy {
+		const authCooldown = `a.temp_unschedulable_reason LIKE ANY (ARRAY[
+			'CodeBuddy OAuth reauthorization required:%', 'OAuth 401:%', 'Authentication failed (401):%',
+			'codebuddy token refresh failed%', 'token refresh retry exhausted:%'])`
+		reset = `
+			extra = a.extra - ARRAY['codebuddy_force_token_refresh', 'codebuddy_force_token_refresh_reason', 'codebuddy_force_token_refresh_at',
+				'codebuddy_reauth_required', 'codebuddy_reauth_required_reason', 'codebuddy_reauth_required_at']::text[],
+			temp_unschedulable_until = CASE WHEN ` + authCooldown + ` THEN NULL ELSE a.temp_unschedulable_until END,
+			temp_unschedulable_reason = CASE WHEN ` + authCooldown + ` THEN NULL ELSE a.temp_unschedulable_reason END,`
+	}
 	result, err := r.sql.ExecContext(ctx, `
 		WITH updated AS (
 		UPDATE accounts AS a
-		SET credentials = $1::jsonb,
+		SET credentials = $1::jsonb,`+reset+`
 			updated_at = NOW()
 		WHERE a.id = $2
 			AND a.deleted_at IS NULL
@@ -1838,7 +1849,7 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 	until time.Time,
 	reason string,
 ) (bool, error) {
-	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, until, reason)
+	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, until, reason, nil)
 }
 
 func (r *accountRepository) SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
@@ -1849,7 +1860,11 @@ func (r *accountRepository) SetCodeBuddyOAuthRefreshTempUnschedulableIfCredentia
 	until time.Time,
 	reason string,
 ) (bool, error) {
-	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, until, reason)
+	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, until, reason, nil)
+}
+
+func (r *accountRepository) SetCodeBuddyCooldownIfUnchanged(ctx context.Context, id int64, credentials map[string]any, proxyID *int64, until time.Time, reason string, extra map[string]any) (bool, error) {
+	return r.setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, credentials, proxyID, until, reason, extra)
 }
 
 func (r *accountRepository) setOAuthRefreshTempUnschedulableIfCredentialsUnchanged(
@@ -1860,6 +1875,7 @@ func (r *accountRepository) setOAuthRefreshTempUnschedulableIfCredentialsUnchang
 	expectedProxyID *int64,
 	until time.Time,
 	reason string,
+	extra map[string]any,
 ) (bool, error) {
 	if r == nil || r.sql == nil {
 		return false, errors.New("account repository SQL executor is not configured")
@@ -1868,10 +1884,21 @@ func (r *accountRepository) setOAuthRefreshTempUnschedulableIfCredentialsUnchang
 	if err != nil {
 		return false, err
 	}
+	args := []any{until, reason, id, platform, service.AccountTypeOAuth, service.StatusActive, string(expectedJSON), expectedProxyID, service.SchedulerOutboxEventAccountChanged}
+	updateExtra := ""
+	if len(extra) != 0 {
+		extraJSON, err := json.Marshal(extra)
+		if err != nil {
+			return false, err
+		}
+		args = append(args, string(extraJSON))
+		updateExtra = "extra = COALESCE(a.extra, '{}'::jsonb) || $10::jsonb,"
+	}
 	result, err := r.sql.ExecContext(ctx, `
 		WITH updated AS (
 		UPDATE accounts AS a
-		SET temp_unschedulable_until = $1,
+		SET `+updateExtra+`
+			temp_unschedulable_until = $1,
 			temp_unschedulable_reason = $2,
 			updated_at = NOW()
 		WHERE a.id = $3
@@ -1886,17 +1913,7 @@ func (r *accountRepository) setOAuthRefreshTempUnschedulableIfCredentialsUnchang
 		)
 		INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)
 		SELECT $9, updated.id, NULL, NULL FROM updated
-	`,
-		until,
-		reason,
-		id,
-		platform,
-		service.AccountTypeOAuth,
-		service.StatusActive,
-		string(expectedJSON),
-		expectedProxyID,
-		service.SchedulerOutboxEventAccountChanged,
-	)
+	`, args...)
 	if err != nil {
 		return false, err
 	}

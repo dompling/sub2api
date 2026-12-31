@@ -15,6 +15,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCodeBuddyOAuthCooldownAndRotationAreConditional(t *testing.T) {
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+	ctx := context.Background()
+	expected := map[string]any{"_token_version": 7}
+	applied, err := repo.SetCodeBuddyCooldownIfUnchanged(ctx, 42, expected, nil, time.Now().Add(time.Hour), "reauth", map[string]any{"codebuddy_reauth_required": true})
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Len(t, exec.execQueries, 1)
+	query := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, query, "a.credentials = $7::jsonb")
+	require.Contains(t, query, "a.proxy_id IS NOT DISTINCT FROM $8")
+	require.Contains(t, query, "|| $10::jsonb")
+	require.Contains(t, query, "INSERT INTO scheduler_outbox")
+	extra, ok := exec.execArgs[0][9].(string)
+	require.True(t, ok)
+	require.JSONEq(t, `{"codebuddy_reauth_required":true}`, extra)
+	applied, err = repo.UpdateCodeBuddyOAuthCredentialsIfUnchanged(ctx, 42, expected, nil, map[string]any{"_token_version": 8})
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Len(t, exec.execQueries, 2)
+	query = normalizeSQLWhitespace(exec.execQueries[1])
+	require.Contains(t, query, "a.credentials = $5::jsonb")
+	require.Contains(t, query, "codebuddy_reauth_required")
+	require.Contains(t, query, "codebuddy_force_token_refresh")
+	require.Contains(t, query, "ELSE a.temp_unschedulable_until END")
+	require.NotContains(t, query, "CodeBuddy 403")
+}
+
 func TestAccountRepository_SetTempUnschedulable_NoRowsAffectedDoesNotWriteOutbox(t *testing.T) {
 	exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}
 	repo := newAccountRepositoryWithSQL(nil, exec, nil)

@@ -144,7 +144,6 @@ func TestHandleUpstreamError_CodeBuddyPermanent403ImmediatelyDisables(t *testing
 	for _, body := range []string{
 		`{"error":{"code":"account_banned","message":"forbidden"}}`,
 		`{"error":{"code":"forbidden","message":"account banned permanently"}}`,
-		`{"error":{"code":"token_revoked","message":"credential revoked"}}`,
 		`{"code":403,"msg":"账号已封禁"}`,
 	} {
 		t.Run(body, func(t *testing.T) {
@@ -172,6 +171,21 @@ func TestHandleUpstreamError_CodeBuddyBroadPolicy403UsesBoundedCooldown(t *testi
 			require.Equal(t, 1, h.repo.tempCalls)
 			require.Equal(t, 1, h.counter.increments)
 		})
+	}
+}
+
+func TestCodeBuddy403IsNotAccountTermination(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"code":"invalid_client"}}`,
+		`{"error":{"code":"token_revoked","message":"credential revoked"}}`,
+		`{"error":{"code":"forbidden"},"other":"account banned"}`,
+	} {
+		h := newOpenAI403TestHarness(t, 810, 1)
+		h.account.Platform = PlatformCodeBuddy
+		h.repo.tempErr = context.DeadlineExceeded
+		require.True(t, h.handle(body))
+		require.Zero(t, h.repo.setErrorCalls)
+		require.Equal(t, 1, h.repo.tempCalls)
 	}
 }
 
@@ -219,6 +233,31 @@ func TestHandleUpstreamError_CodeBuddyStructured403WithoutCounterUsesCooldown(t 
 	})
 }
 
+func (r *rateLimitAccountRepoStub) SetCodeBuddyCooldownIfUnchanged(ctx context.Context, id int64, credentials map[string]any, proxy *int64, until time.Time, reason string, extra map[string]any) (bool, error) {
+	if current := r.accountsByID[id]; current != nil && current.GetCodeBuddyAccessToken() != credentials["access_token"] {
+		return false, nil
+	}
+	if err := r.SetTempUnschedulable(ctx, id, until, reason); err != nil {
+		return false, err
+	}
+	return true, r.UpdateExtra(ctx, id, extra)
+}
+
+func TestCodeBuddyLate401SkipsRotatedAccount(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	current := snapshotOAuthRefreshAccount(account)
+	current.Credentials["access_token"] = "rotated"
+	repo := &rateLimitAccountRepoStub{}
+	repo.accountsByID = map[int64]*Account{account.ID: current}
+	invalidator := &tokenCacheInvalidatorRecorder{}
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc.SetTokenCacheInvalidator(invalidator)
+	require.True(t, svc.HandleUpstreamError(context.Background(), account, 401, nil, nil))
+	require.Zero(t, repo.tempCalls)
+	require.Zero(t, repo.updateExtraCalls)
+	require.Empty(t, invalidator.accounts)
+}
+
 func TestHandleUpstreamError_CodeBuddyOAuth401MarksForceRefreshAndTempUnsched(t *testing.T) {
 	t.Run("with_refresh_token", func(t *testing.T) {
 		repo := &rateLimitAccountRepoStub{}
@@ -244,8 +283,7 @@ func TestHandleUpstreamError_CodeBuddyOAuth401MarksForceRefreshAndTempUnsched(t 
 		require.Equal(t, 1, repo.tempCalls)
 		require.Equal(t, 1, repo.updateExtraCalls)
 		require.Equal(t, true, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
-		require.Equal(t, "401_invalid", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
-		require.True(t, accountNeedsCodeBuddyForceTokenRefresh(account))
+		require.Equal(t, "upstream_401", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
 		require.Len(t, invalidator.accounts, 1)
 		require.Len(t, blocker.until, 1)
 	})

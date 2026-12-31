@@ -22,6 +22,24 @@ var openAI403CounterIncrScript = redis.NewScript(`
 	return count
 `)
 
+var codeBuddy403CounterIncrScript = redis.NewScript(`
+	local count = redis.call('GET', KEYS[1])
+	if count and redis.call('EXISTS', KEYS[2]) == 1 then
+		return tonumber(count)
+	end
+	count = redis.call('INCR', KEYS[1])
+	if count == 1 then
+		redis.call('EXPIRE', KEYS[1], ARGV[1])
+	end
+	redis.call('SET', KEYS[2], 1, 'EX', ARGV[2])
+	return count
+`)
+
+func (c *openAI403CounterCache) IncrementCodeBuddy403Count(ctx context.Context, accountID int64, windowMinutes, cooldownMinutes int) (int64, error) {
+	key := fmt.Sprintf("%s%d", openAI403CounterPrefix, accountID)
+	return codeBuddy403CounterIncrScript.Run(ctx, c.rdb, []string{key, "{" + key + "}:cooldown"}, windowMinutes*60, cooldownMinutes*60).Int64()
+}
+
 type openAI403CounterCache struct {
 	rdb *redis.Client
 }
