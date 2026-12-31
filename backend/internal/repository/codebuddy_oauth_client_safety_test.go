@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +52,7 @@ func TestCodeBuddyRenewalWire(t *testing.T) {
 		assert.Equal(t, "www.codebuddy.cn", r.Header.Get("X-Domain"))
 		assert.Equal(t, "plugin", r.Header.Get("X-Auth-Refresh-Source"))
 		assert.Equal(t, "synthetic-old", r.Header.Get("X-Refresh-Token"))
+		assert.Equal(t, codebuddy.DefaultUserAgent(), r.Header.Get("User-Agent"))
 		assert.Empty(t, r.Header.Values("Authorization"))
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
@@ -104,4 +107,28 @@ func TestCodeBuddyOAuthClientRedactsInvalidProxy(t *testing.T) {
 	_, err := createCodeBuddyReqClient("http://proxy-user:proxy-secret@bad%host")
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "proxy-secret")
+}
+
+func TestCodeBuddyRenewalWithOptionsUsesDynamicEndpointDomainAndUA(t *testing.T) {
+	var seenDomain, seenUA, seenPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenDomain = r.Header.Get("X-Domain")
+		seenUA = r.Header.Get("User-Agent")
+		seenPath = r.URL.RequestURI()
+		assert.Empty(t, r.Header.Values("Authorization"))
+		assert.Equal(t, "synthetic-rt", r.Header.Get("X-Refresh-Token"))
+		_, _ = io.WriteString(w, `{"code":0,"data":{"accessToken":"synthetic-at","refreshToken":"synthetic-rt2","expiresIn":3600}}`)
+	}))
+	defer server.Close()
+
+	c := codebuddyOAuthClient{}
+	token, err := c.RefreshTokenWithOptions(context.Background(), "synthetic-rt", "", service.CodeBuddyRefreshOptions{
+		BaseURL: server.URL,
+		Domain:  "www.workbuddy.cn",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-at", token.AccessToken)
+	require.Equal(t, "www.workbuddy.cn", seenDomain)
+	require.Equal(t, codebuddy.DefaultUserAgent(), seenUA)
+	require.Equal(t, "/v2/plugin/auth/token/refresh", seenPath)
 }

@@ -157,3 +157,39 @@ func TestCodeBuddyExpiredRefreshTokenSkipsRenewal(t *testing.T) {
 		t.Fatalf("unexpected result: %v", err)
 	}
 }
+
+type capturingCodeBuddyOptionsClient struct {
+	fakeCodeBuddyClient
+	gotOpts CodeBuddyRefreshOptions
+}
+
+func (c *capturingCodeBuddyOptionsClient) RefreshTokenWithOptions(_ context.Context, _, _ string, opts CodeBuddyRefreshOptions) (*codebuddy.TokenResponse, error) {
+	c.gotOpts = opts
+	return &codebuddy.TokenResponse{AccessToken: "at-opt", RefreshToken: "rt-opt", ExpiresIn: 3600}, nil
+}
+
+func TestCodeBuddyRefreshAccountTokenForwardsBaseURLAndDomain(t *testing.T) {
+	client := &capturingCodeBuddyOptionsClient{}
+	svc := NewCodeBuddyOAuthService(nil, client)
+	defer svc.Stop()
+
+	account := &Account{
+		Platform: PlatformCodeBuddy,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"refresh_token": "rt-1",
+			"base_url":      "https://www.workbuddy.cn",
+			"domain":        "www.workbuddy.cn",
+		},
+	}
+	info, err := svc.RefreshAccountToken(context.Background(), account)
+	if err != nil {
+		t.Fatalf("RefreshAccountToken err = %v", err)
+	}
+	if info.AccessToken != "at-opt" {
+		t.Fatalf("AccessToken = %q", info.AccessToken)
+	}
+	if client.gotOpts.BaseURL != "https://www.workbuddy.cn" || client.gotOpts.Domain != "www.workbuddy.cn" {
+		t.Fatalf("unexpected refresh options: %+v", client.gotOpts)
+	}
+}

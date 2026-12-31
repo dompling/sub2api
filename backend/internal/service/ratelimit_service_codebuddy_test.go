@@ -142,9 +142,9 @@ func TestHandleUpstreamError_CodeBuddyCredential403StillDisablesAccount(t *testi
 
 func TestHandleUpstreamError_CodeBuddyPermanent403ImmediatelyDisables(t *testing.T) {
 	for _, body := range []string{
-		`{"error":{"code":"forbidden","message":"account banned due to violation"}}`,
+		`{"error":{"code":"account_banned","message":"forbidden"}}`,
+		`{"error":{"code":"forbidden","message":"account banned permanently"}}`,
 		`{"error":{"code":"token_revoked","message":"credential revoked"}}`,
-		`{"error":{"code":"forbidden","message":"terms of service violation"}}`,
 		`{"code":403,"msg":"账号已封禁"}`,
 	} {
 		t.Run(body, func(t *testing.T) {
@@ -154,6 +154,23 @@ func TestHandleUpstreamError_CodeBuddyPermanent403ImmediatelyDisables(t *testing
 			require.Equal(t, 1, h.repo.setErrorCalls)
 			require.Zero(t, h.repo.tempCalls)
 			require.Zero(t, h.counter.increments)
+		})
+	}
+}
+
+func TestHandleUpstreamError_CodeBuddyBroadPolicy403UsesBoundedCooldown(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"code":"policy_violation","message":"rate limit violation"}}`,
+		`{"error":{"code":"forbidden","message":"terms of service policy check"}}`,
+		`{"code":403,"msg":"风控拦截，请稍后再试"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			h := newOpenAI403TestHarness(t, 815, 1)
+			h.account.Platform = PlatformCodeBuddy
+			require.True(t, h.handle(body))
+			require.Zero(t, h.repo.setErrorCalls)
+			require.Equal(t, 1, h.repo.tempCalls)
+			require.Equal(t, 1, h.counter.increments)
 		})
 	}
 }

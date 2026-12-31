@@ -11,9 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
-// configUserAgent 是 CodeBuddy 接口约定的 User-Agent（与 OAuth 客户端保持一致）。
-const configUserAgent = "WorkBuddy/5.2.5 WorkBuddy/5.2.5 CLI/2.106.4"
-
 // ConfigEnvelope 是 /v3/config 等接口的统一响应信封。
 type ConfigEnvelope struct {
 	Code int             `json:"code"`
@@ -46,7 +43,7 @@ func FetchEnabledModelsFromBaseURL(ctx context.Context, baseURL, accessToken, us
 	req.Header.Set("authorization", "Bearer "+accessToken)
 	req.Header.Set("x-domain", DefaultDomain)
 	req.Header.Set("x-product", "SaaS")
-	req.Header.Set("user-agent", configUserAgent)
+	req.Header.Set("user-agent", DefaultUserAgent())
 	if strings.TrimSpace(userID) != "" {
 		req.Header.Set("x-user-id", strings.TrimSpace(userID))
 	}

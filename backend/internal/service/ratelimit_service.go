@@ -1138,14 +1138,35 @@ func (s *RateLimitService) handleCodeBuddy403(ctx context.Context, account *Acco
 	return true
 }
 
-// isCodeBuddyPermanent403 identifies explicit account-termination or revoked-credential
-// 403 signals that cannot recover through temporary cooldown or token refresh.
+// isCodeBuddyPermanent403 identifies unambiguous account-level termination or
+// revoked-credential 403 signals. Broad policy/rate wording (such as generic
+// "violation" or "terms of service") is intentionally excluded so transient 403s
+// go through bounded cooldown escalation instead of immediate permanent disable.
 func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
+	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(responseBody)))
+	switch errCode {
+	case "account_suspended",
+		"account_banned",
+		"account_disabled",
+		"account_terminated",
+		"account_deactivated",
+		"user_suspended",
+		"user_banned",
+		"user_disabled",
+		"token_revoked",
+		"token_invalidated",
+		"invalid_client",
+		"unauthorized_client",
+		"organization_disabled",
+		"workspace_deactivated":
+		return true
+	}
+
 	combined := strings.ToLower(strings.TrimSpace(upstreamMsg + " " + string(responseBody)))
 	if combined == "" {
 		return false
 	}
-	permanentMarkers := []string{
+	permanentPhrases := []string{
 		"account suspended",
 		"account_suspended",
 		"account banned",
@@ -1159,8 +1180,6 @@ func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
 		"user suspended",
 		"user banned",
 		"user disabled",
-		"terms of service",
-		"violation",
 		"token_revoked",
 		"token revoked",
 		"token_invalidated",
@@ -1169,15 +1188,21 @@ func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
 		"organization disabled",
 		"organization has been disabled",
 		"workspace deactivated",
-		"封禁",
-		"已停用",
+		"账号已封禁",
+		"账户已封禁",
+		"账号封禁",
+		"账户封禁",
+		"账号已停用",
+		"账户已停用",
 		"账号停用",
 		"账户停用",
-		"已注销",
-		"已冻结",
+		"账号已注销",
+		"账户已注销",
+		"账号已冻结",
+		"账户已冻结",
 	}
-	for _, marker := range permanentMarkers {
-		if strings.Contains(combined, marker) {
+	for _, phrase := range permanentPhrases {
+		if strings.Contains(combined, phrase) {
 			return true
 		}
 	}

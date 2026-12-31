@@ -29,7 +29,7 @@ type codebuddyEnvelope struct {
 }
 
 func (c *codebuddyOAuthClient) userAgent() string {
-	return "WorkBuddy/5.2.5 WorkBuddy/5.2.5 CLI/2.106.4"
+	return codebuddy.DefaultUserAgent()
 }
 
 func (c *codebuddyOAuthClient) decodeEnvelope(resp *req.Response, action string) (json.RawMessage, error) {
@@ -170,6 +170,10 @@ func (c *codebuddyOAuthClient) GetConfig(ctx context.Context, accessToken, uid, 
 }
 
 func (c *codebuddyOAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*codebuddy.TokenResponse, error) {
+	return c.RefreshTokenWithOptions(ctx, refreshToken, proxyURL, service.CodeBuddyRefreshOptions{})
+}
+
+func (c *codebuddyOAuthClient) RefreshTokenWithOptions(ctx context.Context, refreshToken, proxyURL string, opts service.CodeBuddyRefreshOptions) (*codebuddy.TokenResponse, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_NO_REFRESH_TOKEN", "refresh_token is required")
@@ -178,14 +182,19 @@ func (c *codebuddyOAuthClient) RefreshToken(ctx context.Context, refreshToken, p
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
+	targetBaseURL, targetDomain := codebuddy.ResolveRefreshTarget(opts.BaseURL, opts.Domain)
+	if strings.TrimSpace(c.refreshBaseURL) != "" {
+		targetBaseURL = c.refreshBaseURL
+	}
 	resp, err := client.R().
 		SetContext(ctx).
 		SetHeader("Content-Type", "application/json").
-		SetHeader("X-Domain", codebuddy.DefaultDomain).
+		SetHeader("X-Domain", targetDomain).
 		SetHeader("X-Refresh-Token", refreshToken).
 		SetHeader("X-Auth-Refresh-Source", codebuddy.AuthSourcePlugin).
+		SetHeader("User-Agent", c.userAgent()).
 		SetBody("{}").
-		Post(codebuddy.BuildAuthTokenRefreshURL(c.refreshBaseURL))
+		Post(codebuddy.BuildAuthTokenRefreshURL(targetBaseURL))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

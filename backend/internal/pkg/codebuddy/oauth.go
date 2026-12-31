@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +45,116 @@ const (
 	AuthSourcePlugin = "plugin"
 	// PlatformWorkBuddy 生成 state 时使用的 platform 查询参数。
 	PlatformWorkBuddy = "workbuddy"
+
+	// DefaultClientVersion 与本机 WorkBuddy 5.14.2 对齐的默认客户端版本。
+	DefaultClientVersion = "5.14.2"
+	// DefaultCLIVersion 与 WorkBuddy 5.14.2 内置 @genie/agent-cli 对齐的默认 CLI 版本。
+	DefaultCLIVersion = "2.191.1"
 )
+
+// officialRefreshEndpointHosts 对齐 WorkBuddy 5.14.2 product.json officialEndpoints 白名单。
+// 当账号凭据中的 domain 命中该白名单且未配置自定义非默认 base_url 时，刷新请求按会话域选站。
+var officialRefreshEndpointHosts = map[string]struct{}{
+	"www.workbuddy.cn":               {},
+	"staging.workbuddy.cn":           {},
+	"wb.tencentbuddy.com":            {},
+	"copilot.tencent.com":            {},
+	"staging-copilot.tencent.com":    {},
+	"www.codebuddy.ai":               {},
+	"staging-codebuddy.tencent.com":  {},
+}
+
+// ClientVersion 返回当前生效的 WorkBuddy 客户端版本号（支持 WORKBUDDY_CLIENT_VERSION 覆盖）。
+func ClientVersion() string {
+	if v := sanitizeHeaderToken(os.Getenv("WORKBUDDY_CLIENT_VERSION")); v != "" {
+		return v
+	}
+	return DefaultClientVersion
+}
+
+// CLIVersion 返回当前生效的 CLI 版本号（支持 WORKBUDDY_CLI_VERSION 覆盖）。
+func CLIVersion() string {
+	if v := sanitizeHeaderToken(os.Getenv("WORKBUDDY_CLI_VERSION")); v != "" {
+		return v
+	}
+	return DefaultCLIVersion
+}
+
+// DefaultUserAgent 返回与 WorkBuddy 5.14.2 buildAuthRequestUserAgent 同口径的 User-Agent。
+// 支持 WORKBUDDY_USER_AGENT 整体覆盖或 WORKBUDDY_CLIENT_VERSION / WORKBUDDY_CLI_VERSION 分别覆盖。
+func DefaultUserAgent() string {
+	if ua := sanitizeHeaderValue(os.Getenv("WORKBUDDY_USER_AGENT")); ua != "" {
+		return ua
+	}
+	return "WorkBuddy/" + ClientVersion() + " CLI/" + CLIVersion()
+}
+
+func sanitizeHeaderValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.ContainsAny(v, "\r\n") {
+		return ""
+	}
+	return v
+}
+
+func sanitizeHeaderToken(raw string) string {
+	v := sanitizeHeaderValue(raw)
+	if v == "" || strings.ContainsAny(v, " \t") {
+		return ""
+	}
+	return v
+}
+
+// normalizeDomainHost 从裸域名或带协议 URL 中提取合法主机名（小写）。
+func normalizeDomainHost(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil || parsed.User != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Host))
+	if host == "" {
+		return ""
+	}
+	return host
+}
+
+// ResolveRefreshTarget 根据账号的 base_url 与会话 domain 解析刷新请求的目标基地址与 X-Domain。
+//   - 若账号显式配置了非默认 base_url，保持该基地址不变（兼容自建/代理测试端）；
+//   - 若 base_url 为空或为默认 copilot.tencent.com，且 domain 命中 WorkBuddy 5.14.2 官方站点白名单，
+//     则动态选站到 https://<domain>；
+//   - 老账号仅含默认 base_url 或 domain=www.codebuddy.cn / 空时，向后兼容回落到
+//     https://copilot.tencent.com 与 X-Domain=www.codebuddy.cn。
+func ResolveRefreshTarget(baseURL, domain string) (resolvedBaseURL, resolvedDomain string) {
+	effectiveBase := EffectiveBaseURL(baseURL)
+	normalizedDomain := normalizeDomainHost(domain)
+
+	if normalizedDomain != "" {
+		resolvedDomain = normalizedDomain
+	} else if !strings.EqualFold(effectiveBase, DefaultBaseURL) {
+		if baseHost := normalizeDomainHost(effectiveBase); baseHost != "" {
+			resolvedDomain = baseHost
+		}
+	}
+	if resolvedDomain == "" {
+		resolvedDomain = DefaultDomain
+	}
+
+	if !strings.EqualFold(effectiveBase, DefaultBaseURL) {
+		return effectiveBase, resolvedDomain
+	}
+	if _, official := officialRefreshEndpointHosts[normalizedDomain]; official {
+		return "https://" + normalizedDomain, resolvedDomain
+	}
+	return DefaultBaseURL, resolvedDomain
+}
 
 // TokenResponse 表示 CodeBuddy 的 token 响应（/v2/plugin/auth/token 与 /refresh 共用结构）。
 // 注意：CodeBuddy 接口返回的字段均为驼峰命名（如 accessToken / expiresIn / refreshToken），
