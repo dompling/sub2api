@@ -526,6 +526,20 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 					slog.Info("antigravity_401_force_refresh_marked", "account_id", authAccount.ID)
 				}
 			}
+			if authAccount.Platform == PlatformCodeBuddy {
+				extraUpdates := codeBuddyForceTokenRefreshExtra("401_invalid")
+				if err := s.accountRepo.UpdateExtra(ctx, authAccount.ID, extraUpdates); err != nil {
+					slog.Warn("codebuddy_401_force_refresh_mark_failed", "account_id", authAccount.ID, "error", err)
+				} else {
+					if authAccount.Extra == nil {
+						authAccount.Extra = make(map[string]any, len(extraUpdates))
+					}
+					for k, v := range extraUpdates {
+						authAccount.Extra[k] = v
+					}
+					slog.Info("codebuddy_401_force_refresh_marked", "account_id", authAccount.ID)
+				}
+			}
 			cooldownMinutes := s.cfg.RateLimit.OAuth401CooldownMinutes
 			if cooldownMinutes <= 0 {
 				cooldownMinutes = 10
@@ -1026,11 +1040,8 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	if account.Platform == PlatformAntigravity {
 		return s.handleAntigravity403(ctx, account, upstreamMsg, responseBody)
 	}
-	// CodeBuddy CDN/proxy HTML errors are not evidence of invalid credentials.
-	// Match the existing OpenAI HTML policy without changing structured 403s.
-	if account.Platform == PlatformCodeBuddy && isHTMLResponse(responseBody) {
-		slog.Warn("codebuddy_403_html_body_skips_account_penalty", "account_id", account.ID)
-		return false
+	if account.Platform == PlatformCodeBuddy {
+		return s.handleCodeBuddy403(ctx, account, upstreamMsg, responseBody)
 	}
 	// Kimi reports its transient per-account concurrency/business limit as a 403.
 	// Keep the normal 403 failover signal (true), but never feed this exact message
@@ -1062,6 +1073,115 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	)
 	s.handleAuthError(ctx, account, msg)
 	return true
+}
+
+func (s *RateLimitService) handleCodeBuddy403(ctx context.Context, account *Account, upstreamMsg string, responseBody []byte) (shouldDisable bool) {
+	// CodeBuddy CDN/proxy HTML errors are not evidence of invalid credentials.
+	if isHTMLResponse(responseBody) {
+		slog.Warn("codebuddy_403_html_body_skips_account_penalty", "account_id", account.ID)
+		return false
+	}
+
+	msg := buildForbiddenErrorMessage(
+		"Access forbidden (403):",
+		upstreamMsg,
+		responseBody,
+		"account may be suspended or lack permissions",
+	)
+	if isCodeBuddyPermanent403(upstreamMsg, responseBody) {
+		s.handleAuthError(ctx, account, msg)
+		return true
+	}
+
+	var count int64
+	if s.openAI403CounterCache != nil {
+		var err error
+		count, err = s.openAI403CounterCache.IncrementOpenAI403Count(ctx, account.ID, openAI403CounterWindowMinutes)
+		if err != nil {
+			slog.Warn("codebuddy_403_increment_failed", "account_id", account.ID, "error", err)
+		} else if count >= openAI403DisableThreshold {
+			msg = fmt.Sprintf("%s | consecutive_403=%d/%d", msg, count, openAI403DisableThreshold)
+			s.handleAuthError(ctx, account, msg)
+			return true
+		}
+	}
+
+	now := time.Now()
+	until := now.Add(time.Duration(openAI403CooldownMinutesDefault) * time.Minute)
+	reason := fmt.Sprintf("CodeBuddy 403 temporary cooldown: %s", msg)
+	if count > 0 {
+		reason = fmt.Sprintf("CodeBuddy 403 temporary cooldown (%d/%d): %s", count, openAI403DisableThreshold, msg)
+	}
+	s.notifyAccountSchedulingBlocked(account, until, "codebuddy_403_temp")
+	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
+		slog.Warn("codebuddy_403_set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
+		s.handleAuthError(ctx, account, msg)
+		return true
+	}
+	if s.tempUnschedCache != nil {
+		state := &TempUnschedState{
+			UntilUnix:       until.Unix(),
+			TriggeredAtUnix: now.Unix(),
+			ErrorMessage:    reason,
+		}
+		if err := s.tempUnschedCache.SetTempUnsched(ctx, account.ID, state); err != nil {
+			slog.Warn("codebuddy_403_temp_unsched_cache_set_failed", "account_id", account.ID, "error", err)
+		}
+	}
+	slog.Warn(
+		"codebuddy_403_temp_unschedulable",
+		"account_id", account.ID,
+		"until", until,
+		"count", count,
+		"threshold", openAI403DisableThreshold,
+	)
+	return true
+}
+
+// isCodeBuddyPermanent403 identifies explicit account-termination or revoked-credential
+// 403 signals that cannot recover through temporary cooldown or token refresh.
+func isCodeBuddyPermanent403(upstreamMsg string, responseBody []byte) bool {
+	combined := strings.ToLower(strings.TrimSpace(upstreamMsg + " " + string(responseBody)))
+	if combined == "" {
+		return false
+	}
+	permanentMarkers := []string{
+		"account suspended",
+		"account_suspended",
+		"account banned",
+		"account_banned",
+		"account disabled",
+		"account_disabled",
+		"account terminated",
+		"account_terminated",
+		"account deactivated",
+		"account_deactivated",
+		"user suspended",
+		"user banned",
+		"user disabled",
+		"terms of service",
+		"violation",
+		"token_revoked",
+		"token revoked",
+		"token_invalidated",
+		"invalid_client",
+		"unauthorized_client",
+		"organization disabled",
+		"organization has been disabled",
+		"workspace deactivated",
+		"封禁",
+		"已停用",
+		"账号停用",
+		"账户停用",
+		"已注销",
+		"已冻结",
+	}
+	for _, marker := range permanentMarkers {
+		if strings.Contains(combined, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account, upstreamMsg string, responseBody []byte) (shouldDisable bool) {

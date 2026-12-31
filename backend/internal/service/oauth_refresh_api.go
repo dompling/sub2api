@@ -605,6 +605,7 @@ func (s *adminServiceImpl) RefreshCodeBuddyAccount(ctx context.Context, account 
 	if !result.Refreshed {
 		return nil, errOAuthRefreshAccountStateChanged
 	}
+	clearCodeBuddyForceTokenRefresh(ctx, s.accountRepo, result.Account, "manual_success")
 	return result.Account, nil
 }
 

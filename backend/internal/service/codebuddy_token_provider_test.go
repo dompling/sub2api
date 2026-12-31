@@ -5,10 +5,13 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -248,4 +251,212 @@ func TestCodeBuddyTokenProviderLateFailureSkipsReauthorizedAccount(t *testing.T)
 	}
 	require.Zero(t, repo.setErrorCalls)
 	require.Zero(t, repo.setTempUnschedCalls)
+}
+
+func TestCodeBuddyTokenRefresherNeedsRefreshHonorsForceFlag(t *testing.T) {
+	refresher := NewCodeBuddyTokenRefresher(nil)
+	account := codeBuddyTokenAccountForTest()
+	account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+	require.False(t, refresher.NeedsRefresh(account, time.Hour))
+
+	account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+	require.True(t, refresher.NeedsRefresh(account, time.Hour))
+
+	delete(account.Credentials, "refresh_token")
+	require.False(t, refresher.NeedsRefresh(account, time.Hour))
+}
+
+func TestCodeBuddyTokenProviderForceFlagBypassesCacheAndClearsAfterRefresh(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	account.Credentials["access_token"] = "stale-unexpired-token"
+	account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+	account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+
+	repo := &tokenRefreshAccountRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+	cache := &grokTokenCacheForProviderTest{lockResult: true, token: "stale-unexpired-token"}
+	rotated := shallowCopyMap(account.Credentials)
+	rotated["access_token"] = "fresh-rotated-token"
+	rotated["expires_at"] = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	executor := &refreshAPIExecutorStub{needsRefresh: true, credentials: rotated}
+
+	provider := NewCodeBuddyTokenProvider(repo, cache)
+	provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+	token, err := provider.GetAccessToken(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, "fresh-rotated-token", token)
+	require.Equal(t, 1, executor.refreshCalls)
+	require.Equal(t, 1, repo.updateExtraCalls)
+	require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+	require.Equal(t, "", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
+	require.Equal(t, "fresh-rotated-token", cache.setToken)
+}
+
+func TestCodeBuddyTokenProviderForceFlagLockHeldRejectsStaleUnexpiredToken(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	account.Credentials["access_token"] = "stale-unexpired-token"
+	account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+	account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+
+	repo := &tokenRefreshAccountRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+	cache := &grokTokenCacheForProviderTest{lockResult: false, token: "stale-unexpired-token"}
+	executor := &refreshAPIExecutorStub{needsRefresh: true}
+
+	provider := NewCodeBuddyTokenProvider(repo, cache)
+	provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+	token, err := provider.GetAccessToken(context.Background(), account)
+	require.Error(t, err)
+	require.Empty(t, token)
+	require.Empty(t, cache.setToken)
+}
+
+func TestCodeBuddyTokenProviderForceRefreshAccessToken(t *testing.T) {
+	t.Run("rotates_unexpired_token_and_evicts_cache", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "rejected-token"
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cache := &grokTokenCacheForProviderTest{lockResult: true, token: "rejected-token"}
+		rotated := shallowCopyMap(account.Credentials)
+		rotated["access_token"] = "fresh-token"
+		rotated["expires_at"] = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		executor := &refreshAPIExecutorStub{needsRefresh: false, credentials: rotated}
+
+		provider := NewCodeBuddyTokenProvider(repo, cache)
+		provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		token, err := provider.ForceRefreshAccessToken(context.Background(), account, "rejected-token", "checkin_401")
+		require.NoError(t, err)
+		require.Equal(t, "fresh-token", token)
+		require.Equal(t, 1, executor.refreshCalls)
+		require.Equal(t, "fresh-token", cache.setToken)
+	})
+
+	t.Run("reuses_concurrently_rotated_token_without_extra_refresh", func(t *testing.T) {
+		staleSnapshot := codeBuddyTokenAccountForTest()
+		staleSnapshot.Credentials["access_token"] = "rejected-token"
+		staleSnapshot.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		latest := snapshotOAuthRefreshAccount(staleSnapshot)
+		latest.Credentials["access_token"] = "already-rotated-token"
+		latest.Credentials["expires_at"] = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{latest.ID: latest}
+		cache := &grokTokenCacheForProviderTest{lockResult: true, token: "rejected-token"}
+		executor := &refreshAPIExecutorStub{needsRefresh: false}
+
+		provider := NewCodeBuddyTokenProvider(repo, cache)
+		provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		token, err := provider.ForceRefreshAccessToken(context.Background(), staleSnapshot, "rejected-token", "quota_401")
+		require.NoError(t, err)
+		require.Equal(t, "already-rotated-token", token)
+		require.Zero(t, executor.refreshCalls)
+	})
+
+	t.Run("transient_failure_marks_force_flag_and_cooldown", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "rejected-token"
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cache := &grokTokenCacheForProviderTest{lockResult: true}
+		executor := &refreshAPIExecutorStub{needsRefresh: false, err: errors.New("upstream timeout")}
+
+		provider := NewCodeBuddyTokenProvider(repo, cache)
+		provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		token, err := provider.ForceRefreshAccessToken(context.Background(), account, "rejected-token", "quota_401")
+		require.Error(t, err)
+		require.Empty(t, token)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
+		require.Zero(t, repo.setErrorCalls)
+		require.Equal(t, true, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+		require.Equal(t, "quota_401", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
+	})
+
+	t.Run("non_retryable_failure_sets_error_and_clears_force_flag", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "rejected-token"
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cache := &grokTokenCacheForProviderTest{lockResult: true}
+		deniedErr := infraerrors.New(http.StatusBadGateway, "CODEBUDDY_REFRESH_DENIED", "renewal failed: upstream status 401")
+		executor := &refreshAPIExecutorStub{needsRefresh: false, err: deniedErr}
+
+		provider := NewCodeBuddyTokenProvider(repo, cache)
+		provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		token, err := provider.ForceRefreshAccessToken(context.Background(), account, "rejected-token", "checkin_401")
+		require.Error(t, err)
+		require.Empty(t, token)
+		require.Equal(t, 1, repo.setErrorCalls)
+		require.Zero(t, repo.setTempUnschedCalls)
+		require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+	})
+}
+
+func TestTokenRefreshServiceCodeBuddyForceRefreshLifecycle(t *testing.T) {
+	t.Run("success_clears_force_flag_and_temp_unsched", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		until := time.Now().Add(10 * time.Minute)
+		account.TempUnschedulableUntil = &until
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cfg := &config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}
+		svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil)
+
+		rotated := shallowCopyMap(account.Credentials)
+		rotated["access_token"] = "bg-rotated-token"
+		rotated["expires_at"] = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		refresher := &tokenRefresherStub{credentials: rotated}
+
+		err := svc.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
+		require.NoError(t, err)
+		require.Equal(t, 1, repo.updateCredentialsCalls)
+		require.Equal(t, 1, repo.updateExtraCalls)
+		require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+		require.Equal(t, 1, repo.clearTempCalls)
+	})
+
+	t.Run("non_retryable_sets_error_and_clears_force_flag", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+		account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
+
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cfg := &config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 3}}
+		svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil)
+
+		deniedErr := infraerrors.New(http.StatusBadGateway, "CODEBUDDY_REFRESH_DENIED", "renewal failed: upstream status 401")
+		refresher := &tokenRefresherStub{err: deniedErr}
+
+		err := svc.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
+		require.Error(t, err)
+		require.Equal(t, 1, repo.setErrorCalls)
+		require.Zero(t, repo.setTempUnschedCalls)
+		require.Equal(t, 1, repo.updateExtraCalls)
+		require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+	})
+}
+
+func TestDuplicateAccountExtraDropsCodeBuddyForceRefreshKeys(t *testing.T) {
+	cloned, err := duplicateAccountExtra(map[string]any{
+		codeBuddyForceTokenRefreshExtraKey:       true,
+		codeBuddyForceTokenRefreshReasonExtraKey: "401_invalid",
+		codeBuddyForceTokenRefreshAtExtraKey:     "2026-12-31T00:00:00Z",
+		"custom_keep":                            "yes",
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"custom_keep": "yes"}, cloned)
 }

@@ -260,6 +260,9 @@ func ProvideAccountUsageService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
+	if codeBuddyQuotaFetcher != nil && openAIGatewayService != nil && openAIGatewayService.codeBuddyTokenProvider != nil {
+		codeBuddyQuotaFetcher.SetTokenProvider(openAIGatewayService.codeBuddyTokenProvider)
+	}
 	if opsService != nil {
 		service.opsMonitoring = opsService
 	}

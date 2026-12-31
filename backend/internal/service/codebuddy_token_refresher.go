@@ -3,12 +3,19 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const codeBuddyTokenRefreshSkew = time.Hour
+const (
+	codeBuddyTokenRefreshSkew = time.Hour
+
+	codeBuddyForceTokenRefreshExtraKey       = "codebuddy_force_token_refresh"
+	codeBuddyForceTokenRefreshReasonExtraKey = "codebuddy_force_token_refresh_reason"
+	codeBuddyForceTokenRefreshAtExtraKey     = "codebuddy_force_token_refresh_at"
+)
 
 // CodeBuddyTokenRefresher 实现 TokenRefresher / OAuthRefreshExecutor 接口。
 type CodeBuddyTokenRefresher struct {
@@ -31,6 +38,9 @@ func (r *CodeBuddyTokenRefresher) NeedsRefresh(account *Account, refreshWindow t
 	if account == nil || strings.TrimSpace(account.GetCodeBuddyRefreshToken()) == "" {
 		return false
 	}
+	if accountNeedsCodeBuddyForceTokenRefresh(account) {
+		return true
+	}
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	if expiresAt == nil {
 		return true
@@ -39,6 +49,53 @@ func (r *CodeBuddyTokenRefresher) NeedsRefresh(account *Account, refreshWindow t
 		refreshWindow = codeBuddyTokenRefreshSkew
 	}
 	return time.Until(*expiresAt) < refreshWindow
+}
+
+func accountNeedsCodeBuddyForceTokenRefresh(account *Account) bool {
+	return account != nil &&
+		account.Platform == PlatformCodeBuddy &&
+		account.Type == AccountTypeOAuth &&
+		account.getExtraBool(codeBuddyForceTokenRefreshExtraKey)
+}
+
+func codeBuddyForceTokenRefreshExtra(reason string) map[string]any {
+	return map[string]any{
+		codeBuddyForceTokenRefreshExtraKey:       true,
+		codeBuddyForceTokenRefreshReasonExtraKey: reason,
+		codeBuddyForceTokenRefreshAtExtraKey:     time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func clearCodeBuddyForceTokenRefreshExtra() map[string]any {
+	return map[string]any{
+		codeBuddyForceTokenRefreshExtraKey:       false,
+		codeBuddyForceTokenRefreshReasonExtraKey: "",
+		codeBuddyForceTokenRefreshAtExtraKey:     "",
+	}
+}
+
+func clearCodeBuddyForceTokenRefresh(ctx context.Context, accountRepo AccountRepository, account *Account, outcome string) {
+	if accountRepo == nil || account == nil || !accountNeedsCodeBuddyForceTokenRefresh(account) {
+		return
+	}
+	updates := clearCodeBuddyForceTokenRefreshExtra()
+	if err := accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
+		slog.Warn("token_refresh.clear_codebuddy_force_refresh_failed",
+			"account_id", account.ID,
+			"outcome", outcome,
+			"error", err,
+		)
+		return
+	}
+	if account.Extra != nil {
+		for k, v := range updates {
+			account.Extra[k] = v
+		}
+	}
+	slog.Info("token_refresh.cleared_codebuddy_force_refresh",
+		"account_id", account.ID,
+		"outcome", outcome,
+	)
 }
 
 func (r *CodeBuddyTokenRefresher) Refresh(ctx context.Context, account *Account) (map[string]any, error) {

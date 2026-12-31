@@ -3,10 +3,12 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
 	"github.com/stretchr/testify/require"
@@ -80,4 +82,71 @@ func TestWorkBuddyJWTSubjectFallback(t *testing.T) {
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"workbuddy-user"}`))
 	require.Equal(t, "workbuddy-user", workBuddyJWTSubject("header."+payload+".signature"))
 	require.Empty(t, workBuddyJWTSubject("not-a-jwt"))
+}
+
+func TestWorkBuddyCheckin_401ForcesRefreshAndRetriesOnce(t *testing.T) {
+	t.Run("refresh_succeeds_and_retry_checks_in", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "stale-checkin-token"
+		account.Credentials["uid"] = "cb-user-1"
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cache := &grokTokenCacheForProviderTest{lockResult: true, token: "stale-checkin-token"}
+		rotated := shallowCopyMap(account.Credentials)
+		rotated["access_token"] = "fresh-checkin-token"
+		rotated["expires_at"] = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		executor := &refreshAPIExecutorStub{needsRefresh: false, credentials: rotated}
+
+		tokenProvider := NewCodeBuddyTokenProvider(repo, cache)
+		tokenProvider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		var seenTokens []string
+		provider := NewWorkBuddyCheckinProvider(tokenProvider)
+		provider.dailyCheckin = func(_ context.Context, token, uid, _, _, _, _ string) (int, codebuddy.WorkBuddyCheckinResponse, error) {
+			seenTokens = append(seenTokens, token)
+			require.Equal(t, "cb-user-1", uid)
+			if len(seenTokens) == 1 {
+				return http.StatusUnauthorized, codebuddy.WorkBuddyCheckinResponse{}, nil
+			}
+			var resp codebuddy.WorkBuddyCheckinResponse
+			resp.Code = checkinTestCode(0)
+			resp.Data.Credit = 42
+			return http.StatusOK, resp, nil
+		}
+
+		outcome := provider.Checkin(context.Background(), account)
+		require.Equal(t, CheckinSuccess, outcome.Status)
+		require.Equal(t, float64(42), outcome.Credit)
+		require.Equal(t, []string{"stale-checkin-token", "fresh-checkin-token"}, seenTokens)
+		require.Equal(t, 1, executor.refreshCalls)
+	})
+
+	t.Run("refresh_failure_returns_auth_required", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "stale-checkin-token"
+		account.Credentials["uid"] = "cb-user-1"
+		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
+
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cache := &grokTokenCacheForProviderTest{lockResult: true}
+		executor := &refreshAPIExecutorStub{needsRefresh: false, err: errors.New("refresh denied")}
+
+		tokenProvider := NewCodeBuddyTokenProvider(repo, cache)
+		tokenProvider.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache), executor)
+
+		calls := 0
+		provider := NewWorkBuddyCheckinProvider(tokenProvider)
+		provider.dailyCheckin = func(_ context.Context, _, _, _, _, _, _ string) (int, codebuddy.WorkBuddyCheckinResponse, error) {
+			calls++
+			return http.StatusUnauthorized, codebuddy.WorkBuddyCheckinResponse{}, nil
+		}
+
+		outcome := provider.Checkin(context.Background(), account)
+		require.Equal(t, CheckinAuthRequired, outcome.Status)
+		require.Equal(t, 1, calls)
+		require.Equal(t, 1, executor.refreshCalls)
+	})
 }

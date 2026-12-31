@@ -11,7 +11,8 @@ import (
 func TestProvideAccountUsageServicePreservesKiroCodeBuddyAndAgentIdentityDependencies(t *testing.T) {
 	kiro := &KiroTokenProvider{}
 	codeBuddy := &CodeBuddyQuotaFetcher{}
-	gateway := &OpenAIGatewayService{}
+	codeBuddyTokens := &CodeBuddyTokenProvider{}
+	gateway := &OpenAIGatewayService{codeBuddyTokenProvider: codeBuddyTokens}
 	ops := &OpsService{}
 
 	svc := ProvideAccountUsageService(
@@ -21,6 +22,7 @@ func TestProvideAccountUsageServicePreservesKiroCodeBuddyAndAgentIdentityDepende
 
 	require.Equal(t, kiro, svc.kiroTokenProvider)
 	require.Same(t, codeBuddy, svc.codebuddyQuotaFetcher)
+	require.Same(t, codeBuddyTokens, codeBuddy.tokenProvider)
 	require.Equal(t, gateway, svc.agentIdentityWS)
 	require.Equal(t, ops, svc.opsMonitoring)
 }
