@@ -103,7 +103,9 @@ func ClientIdentityHeaders() map[string]string {
 	}
 	product := sanitizeHeaderToken(os.Getenv("WORKBUDDY_CLIENT_PRODUCT"))
 	if product == "" {
-		product = "workbuddy-desktop"
+		// 国内版 X-Client-Product 取的是 applicationName（product.json 里为 WorkBuddy），
+		// 不是缺配置时的回退值 workbuddy-desktop。
+		product = "WorkBuddy"
 	}
 	return map[string]string{
 		"X-Client-Version":  version,
@@ -135,6 +137,64 @@ func sanitizeHeaderToken(raw string) string {
 		return ""
 	}
 	return v
+}
+
+// DefaultAuthDomain 是 WorkBuddy 5.14.2 product.json 的 endpoint authority，
+// 也是 auth/state 与 login/account 请求 X-Domain 头取值的来源
+// （common4.js enterpriseHeaders: endpoint 或 auth.domain）。
+const DefaultAuthDomain = "www.workbuddy.cn"
+
+// authTrustedPageHosts 对齐 product.json 的 internalDomain + externalDomain，
+// 用于 authUrl 的 origin 对齐（common3.js alignLoginPageUrl: 只有可信域才重写）。
+var authTrustedPageHosts = map[string]struct{}{
+	"copilot.tencent.com":           {},
+	"staging-copilot.tencent.com":   {},
+	"www.codebuddy.cn":              {},
+	"staging.codebuddy.cn":          {},
+	"www.workbuddy.cn":              {},
+	"staging.workbuddy.cn":          {},
+	"www.codebuddy.ai":              {},
+	"staging-codebuddy.tencent.com": {},
+}
+
+// AuthDomain 返回登录态相关接口的 X-Domain（endpoint authority）。
+// 支持 WORKBUDDY_AUTH_DOMAIN 覆盖；默认 www.workbuddy.cn。
+func AuthDomain() string {
+	if v := sanitizeHeaderToken(os.Getenv("WORKBUDDY_AUTH_DOMAIN")); v != "" {
+		return v
+	}
+	return DefaultAuthDomain
+}
+
+// AlignAuthURLToAPIOrigin 对齐 WorkBuddy 的 alignAuthUrlToApiOrigin：
+// 当 authUrl 的主机在官方可信域内且与 API origin 不同时，把 scheme+host 重写成
+// API origin，使「拿 state / 浏览器跳转 / 换 token」三步落在同一站点。
+func AlignAuthURLToAPIOrigin(authURL, apiBaseURL string) string {
+	trimmed := strings.TrimSpace(authURL)
+	if trimmed == "" {
+		return authURL
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return authURL
+	}
+	apiHost := normalizeDomainHost(apiBaseURL)
+	if apiHost == "" {
+		return authURL
+	}
+	if _, trusted := authTrustedPageHosts[strings.ToLower(parsed.Hostname())]; !trusted {
+		return authURL
+	}
+	if strings.EqualFold(parsed.Host, apiHost) {
+		return authURL
+	}
+	apiURL, err := url.Parse(EffectiveBaseURL(apiBaseURL))
+	if err != nil || apiURL.Scheme == "" || apiURL.Host == "" {
+		return authURL
+	}
+	parsed.Scheme = apiURL.Scheme
+	parsed.Host = apiURL.Host
+	return parsed.String()
 }
 
 // normalizeDomainHost 从裸域名或带协议 URL 中提取合法主机名（小写）。
@@ -371,6 +431,7 @@ func GenerateSessionID() (string, error) {
 type OAuthSession struct {
 	State     string    `json:"state"`
 	ProxyURL  string    `json:"proxy_url,omitempty"`
+	Domain    string    `json:"domain,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

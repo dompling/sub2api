@@ -54,18 +54,28 @@ func (c *codebuddyOAuthClient) FetchState(ctx context.Context, proxyURL string) 
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("Content-Type", "application/json").
-		SetHeader("X-Domain", codebuddy.PlatformDomain).
-		SetHeader("X-No-Authorization", "true").
-		SetHeader("X-No-User-Id", "true").
-		SetHeader("X-No-Enterprise-Id", "true").
-		SetHeader("X-No-Department-Info", "true").
-		SetHeader("X-Product", "SaaS").
-		SetHeader("User-Agent", c.userAgent()).
-		SetBody("{}").
-		Post(codebuddy.BuildAuthStateURL(codebuddy.DefaultBaseURL) + "?platform=" + codebuddy.PlatformWorkBuddy)
+	reqHeaders := http.Header{}
+	reqHeaders.Set("Content-Type", "application/json")
+	reqHeaders.Set("X-Domain", codebuddy.AuthDomain())
+	reqHeaders.Set("X-No-Authorization", "true")
+	reqHeaders.Set("X-No-User-Id", "true")
+	reqHeaders.Set("X-No-Enterprise-Id", "true")
+	reqHeaders.Set("X-No-Department-Info", "true")
+	reqHeaders.Set("X-No-Tenant-Id", "true")
+	reqHeaders.Set("X-Product", "SaaS")
+	reqHeaders.Set("User-Agent", c.userAgent())
+	// 官方 5.13.x 起 auth/state 另带 X-Custom-Channel-Id: unknown 与设备标识头
+	// （X-Device-Id / X-Channel-Device-Id / X-Device-Name / X-Client-Platform-Version）。
+	reqHeaders.Set("X-Custom-Channel-Id", "unknown")
+	codebuddy.ApplyDeviceHeaders(reqHeaders, codebuddy.ProcessDeviceID())
+	codebuddy.ApplyDeviceToken(reqHeaders, codebuddy.DeviceTokenFrom(""))
+	req := client.R().SetContext(ctx).SetBody("{}")
+	for k, values := range reqHeaders {
+		for _, value := range values {
+			req.SetHeader(k, value)
+		}
+	}
+	resp, err := req.Post(codebuddy.BuildAuthStateURL(codebuddy.DefaultBaseURL) + "?platform=" + codebuddy.PlatformWorkBuddy)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_STATE_FAILED", "request failed: %v", err)
 	}
@@ -85,15 +95,22 @@ func (c *codebuddyOAuthClient) FetchToken(ctx context.Context, state, proxyURL s
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("X-No-Authorization", "true").
-		SetHeader("X-No-User-Id", "true").
-		SetHeader("X-No-Enterprise-Id", "true").
-		SetHeader("X-No-Department-Info", "true").
-		SetHeader("X-Product", "SaaS").
-		SetHeader("User-Agent", c.userAgent()).
-		Get(codebuddy.BuildAuthTokenURL(codebuddy.DefaultBaseURL, state))
+	tokenHeaders := http.Header{}
+	tokenHeaders.Set("X-No-Authorization", "true")
+	tokenHeaders.Set("X-No-User-Id", "true")
+	tokenHeaders.Set("X-No-Enterprise-Id", "true")
+	tokenHeaders.Set("X-No-Department-Info", "true")
+	tokenHeaders.Set("X-No-Tenant-Id", "true")
+	tokenHeaders.Set("X-Product", "SaaS")
+	tokenHeaders.Set("User-Agent", c.userAgent())
+	codebuddy.ApplyDeviceToken(tokenHeaders, codebuddy.DeviceTokenFrom(""))
+	tokenReq := client.R().SetContext(ctx)
+	for k, values := range tokenHeaders {
+		for _, value := range values {
+			tokenReq.SetHeader(k, value)
+		}
+	}
+	resp, err := tokenReq.Get(codebuddy.BuildAuthTokenURL(codebuddy.DefaultBaseURL, state))
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_TOKEN_FAILED", "request failed: %v", err)
 	}
@@ -109,6 +126,10 @@ func (c *codebuddyOAuthClient) FetchToken(ctx context.Context, state, proxyURL s
 }
 
 func (c *codebuddyOAuthClient) GetAccountInfo(ctx context.Context, accessToken, state, proxyURL string) (*codebuddy.AccountInfo, error) {
+	return c.GetAccountInfoWithDomain(ctx, accessToken, state, proxyURL, "")
+}
+
+func (c *codebuddyOAuthClient) GetAccountInfoWithDomain(ctx context.Context, accessToken, state, proxyURL, domain string) (*codebuddy.AccountInfo, error) {
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_NO_ACCESS_TOKEN", "access_token is required")
@@ -117,15 +138,25 @@ func (c *codebuddyOAuthClient) GetAccountInfo(ctx context.Context, accessToken, 
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("Authorization", "Bearer "+accessToken).
-		SetHeader("X-Domain", codebuddy.DefaultDomain).
-		SetHeader("X-No-User-Id", "true").
-		SetHeader("X-No-Enterprise-Id", "true").
-		SetHeader("X-No-Department-Info", "true").
-		SetHeader("User-Agent", c.userAgent()).
-		Get(codebuddy.BuildLoginAccountURL(codebuddy.DefaultBaseURL, state))
+	accountDomain := strings.TrimSpace(domain)
+	if accountDomain == "" {
+		accountDomain = codebuddy.AuthDomain()
+	}
+	accountHeaders := http.Header{}
+	accountHeaders.Set("Authorization", "Bearer "+accessToken)
+	accountHeaders.Set("X-Domain", accountDomain)
+	accountHeaders.Set("X-No-User-Id", "true")
+	accountHeaders.Set("X-No-Enterprise-Id", "true")
+	accountHeaders.Set("X-No-Department-Info", "true")
+	accountHeaders.Set("User-Agent", c.userAgent())
+	codebuddy.ApplyDeviceToken(accountHeaders, codebuddy.DeviceTokenFrom(""))
+	accountReq := client.R().SetContext(ctx)
+	for k, values := range accountHeaders {
+		for _, value := range values {
+			accountReq.SetHeader(k, value)
+		}
+	}
+	resp, err := accountReq.Get(codebuddy.BuildLoginAccountURL(codebuddy.DefaultBaseURL, state))
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_ACCOUNT_FAILED", "request failed: %v", err)
 	}
@@ -149,14 +180,21 @@ func (c *codebuddyOAuthClient) GetConfig(ctx context.Context, accessToken, uid, 
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CODEBUDDY_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
-	reqBuilder := client.R().
-		SetContext(ctx).
-		SetHeader("Authorization", "Bearer "+accessToken).
-		SetHeader("X-Domain", codebuddy.DefaultDomain).
-		SetHeader("X-Product", "SaaS").
-		SetHeader("User-Agent", c.userAgent())
+	configHeaders := http.Header{}
+	configHeaders.Set("Authorization", "Bearer "+accessToken)
+	configHeaders.Set("X-Domain", codebuddy.DefaultDomain)
+	configHeaders.Set("X-Product", "SaaS")
+	configHeaders.Set("User-Agent", c.userAgent())
 	if uid != "" {
-		reqBuilder = reqBuilder.SetHeader("X-User-Id", uid)
+		configHeaders.Set("X-User-Id", uid)
+	}
+	codebuddy.ApplyClientIdentityHeaders(configHeaders)
+	codebuddy.ApplyDeviceToken(configHeaders, codebuddy.DeviceTokenFrom(""))
+	reqBuilder := client.R().SetContext(ctx)
+	for k, values := range configHeaders {
+		for _, value := range values {
+			reqBuilder.SetHeader(k, value)
+		}
 	}
 	resp, err := reqBuilder.Get(codebuddy.BuildConfigURL(codebuddy.DefaultBaseURL))
 	if err != nil {
@@ -193,6 +231,7 @@ func (c *codebuddyOAuthClient) RefreshTokenWithOptions(ctx context.Context, refr
 	reqHeaders.Set("X-Refresh-Token", refreshToken)
 	reqHeaders.Set("X-Auth-Refresh-Source", codebuddy.AuthSourcePlugin)
 	reqHeaders.Set("User-Agent", c.userAgent())
+	codebuddy.ApplyDeviceToken(reqHeaders, codebuddy.DeviceTokenFrom(""))
 
 	req := client.R().SetContext(ctx).SetBody("{}")
 	for k, values := range reqHeaders {

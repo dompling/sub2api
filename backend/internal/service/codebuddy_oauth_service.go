@@ -52,14 +52,19 @@ func (s *CodeBuddyOAuthService) GenerateAuthURL(ctx context.Context, proxyID *in
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "CODEBUDDY_SESSION_FAILED", "failed to generate session ID: %v", err)
 	}
+	// WorkBuddy 会把 authUrl 的 origin 对齐到 API origin（common4.js:
+	// alignAuthUrlToApiOrigin），避免「拿 state / 浏览器登录 / 换 token」跨站。
+	authURL := codebuddy.AlignAuthURLToAPIOrigin(stateResult.AuthURL, codebuddy.DefaultBaseURL)
+	sessionDomain := strings.TrimSpace(stateResult.Domain)
 	s.sessionStore.Set(sessionID, &codebuddy.OAuthSession{
 		State:     stateResult.State,
 		ProxyURL:  proxyURL,
+		Domain:    sessionDomain,
 		CreatedAt: time.Now(),
 	})
 
 	return &CodeBuddyAuthURLResult{
-		AuthURL:   stateResult.AuthURL,
+		AuthURL:   authURL,
 		SessionID: sessionID,
 		State:     stateResult.State,
 	}, nil
@@ -101,10 +106,14 @@ func (s *CodeBuddyOAuthService) ExchangeState(ctx context.Context, input *CodeBu
 	}
 
 	var proxyURL string
+	var sessionDomain string
 	if input.SessionID != "" {
-		if session, ok := s.sessionStore.Get(input.SessionID); ok {
-			proxyURL = session.ProxyURL
+		session, ok := s.sessionStore.Get(input.SessionID)
+		if !ok || (session.State != "" && session.State != state) {
+			return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_STATE_MISMATCH", "state does not match the auth session")
 		}
+		proxyURL = session.ProxyURL
+		sessionDomain = strings.TrimSpace(session.Domain)
 	}
 	if input.ProxyID != nil {
 		p, err := s.proxyURL(ctx, input.ProxyID)
@@ -128,8 +137,13 @@ func (s *CodeBuddyOAuthService) ExchangeState(ctx context.Context, input *CodeBu
 	}
 	info := s.tokenInfoFromResponse(tokenResp)
 
+	// WorkBuddy 的 login/account 用会话域（auth.domain 或 endpoint authority）作 X-Domain。
+	accountDomain := strings.TrimSpace(tokenResp.Domain)
+	if accountDomain == "" {
+		accountDomain = sessionDomain
+	}
 	// 拉取账号信息（用于昵称/uid，uid 用于 /v3/config 的 X-User-Id）。
-	account, accErr := s.oauthClient.GetAccountInfo(ctx, info.AccessToken, state, proxyURL)
+	account, accErr := s.fetchAccountInfoWithDomain(ctx, info.AccessToken, state, proxyURL, accountDomain)
 	if accErr == nil && account != nil {
 		info.UID = account.UID
 		info.Nickname = account.Nickname
@@ -305,6 +319,19 @@ func (s *CodeBuddyOAuthService) tokenInfoFromResponse(tokenResp *codebuddy.Token
 		info.TokenType = "Bearer"
 	}
 	return info
+}
+
+type codeBuddyAccountInfoWithDomainClient interface {
+	GetAccountInfoWithDomain(ctx context.Context, accessToken, state, proxyURL, domain string) (*codebuddy.AccountInfo, error)
+}
+
+// fetchAccountInfoWithDomain 在客户端支持时带上会话域请求 login/account，
+// 否则回落到基础接口（保持旧实现与测试 fake 兼容）。
+func (s *CodeBuddyOAuthService) fetchAccountInfoWithDomain(ctx context.Context, accessToken, state, proxyURL, domain string) (*codebuddy.AccountInfo, error) {
+	if withDomain, ok := s.oauthClient.(codeBuddyAccountInfoWithDomainClient); ok {
+		return withDomain.GetAccountInfoWithDomain(ctx, accessToken, state, proxyURL, domain)
+	}
+	return s.oauthClient.GetAccountInfo(ctx, accessToken, state, proxyURL)
 }
 
 func (s *CodeBuddyOAuthService) proxyURL(ctx context.Context, proxyID *int64) (string, error) {

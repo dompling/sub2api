@@ -186,7 +186,7 @@ func TestClientIdentityHeaders(t *testing.T) {
 	want := map[string]string{
 		"X-Client-Version":  "5.14.2",
 		"X-Client-Platform": "macos",
-		"X-Client-Product":  "workbuddy-desktop",
+		"X-Client-Product":  "WorkBuddy",
 		"X-IDE-Version":     "5.14.2",
 		"X-Product-Version": "5.14.2",
 	}

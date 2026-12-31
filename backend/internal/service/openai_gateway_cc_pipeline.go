@@ -314,6 +314,12 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		if purpose := strings.TrimSpace(c.GetHeader("X-Agent-Purpose")); purpose != "" {
 			upstreamReq.Header.Set("X-Agent-Purpose", purpose)
 		}
+		// 官方 5.13.x 桌面端对话请求带的 agent 头（cli 2.185.0+/2.191.1 同）。
+		upstreamReq.Header.Set("X-Agent-Type", "main")
+		upstreamReq.Header.Set("X-Agent-Core", "agent-cli")
+		upstreamReq.Header.Set("X-Agent-Runtime", "local-agent")
+		upstreamReq.Header.Set("X-Feature-Module", "local-task")
+		upstreamReq.Header.Set("X-Auth-Method", "bearer")
 		upstreamReq.Header.Set("X-IDE-Type", "WorkBuddy")
 		upstreamReq.Header.Set("X-IDE-Name", "WorkBuddy")
 		codebuddy.ApplyClientIdentityHeaders(upstreamReq.Header)
@@ -322,8 +328,12 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		upstreamReq.Header.Set("X-Product", "SaaS")
 		upstreamReq.Header.Set("X-Requested-With", "XMLHttpRequest")
 		upstreamReq.Header.Set("User-Agent", codebuddy.DefaultUserAgent())
+		// 官方桌面端对话请求带上账号/环境提供的 X-Device-Token（没有就省略，绝不伪造）。
+		codebuddy.ApplyDeviceToken(upstreamReq.Header, codebuddy.DeviceTokenFrom(account.GetCredential("device_token")))
 		if uid := account.GetCredential("uid"); uid != "" {
 			upstreamReq.Header.Set("X-User-Id", uid)
+			// X-Userinfo 是 {"uin","owner_uin","token_source"} 的 Base64（个人号省略 owner_uin）。
+			upstreamReq.Header.Set("X-Userinfo", codebuddy.BuildUserinfoHeader(uid, account.GetCredential("enterprise_id")))
 		}
 		// 官方 WorkBuddy 客户端随请求携带的 stainless / trace 头。
 		// 这些头在客户端侧随机/动态生成，上游据此识别 SDK 来源与链路追踪，
@@ -332,8 +342,10 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		upstreamReq.Header.Set("x-stainless-arch", "arm64")
 		upstreamReq.Header.Set("x-stainless-lang", "js")
 		upstreamReq.Header.Set("x-stainless-os", "MacOS")
-		upstreamReq.Header.Set("x-stainless-package-version", "6.25.0")
+		upstreamReq.Header.Set("x-stainless-package-version", "7.39.0")
 		upstreamReq.Header.Set("x-stainless-retry-count", "0")
+		// SDK 把请求级超时回落到客户端超时：桌面端默认 1200000ms，/1000 = 1200。
+		upstreamReq.Header.Set("x-stainless-timeout", "1200")
 		upstreamReq.Header.Set("x-stainless-runtime", "node")
 		upstreamReq.Header.Set("x-stainless-runtime-version", "v22.21.1")
 		traceID := codebuddy.GenerateHexID(16)
