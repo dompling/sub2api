@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   shell:
-    runs-on: ubuntu-latest
+    # deploy/apple-container.sh uses BSD `stat -f`, so these checks need macOS.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
       - name: Check deployment scripts
