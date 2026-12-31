@@ -94,14 +94,6 @@ func codeBuddyReauthRequiredExtra(reason string) map[string]any {
 	}
 }
 
-func clearCodeBuddyReauthRequiredExtra() map[string]any {
-	return map[string]any{
-		codeBuddyReauthRequiredExtraKey:       false,
-		codeBuddyReauthRequiredReasonExtraKey: "",
-		codeBuddyReauthRequiredAtExtraKey:     "",
-	}
-}
-
 // markCodeBuddyReauthRequired flags a CodeBuddy OAuth account for
 // re-authorization and applies an extended cooldown via the conditional
 // repository write so a concurrent token rotation is never overwritten.
