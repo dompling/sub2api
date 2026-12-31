@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 30 // v30: preserve key allowed_models and upstream group force_openai_ultrafast; invalidate both incompatible v29 snapshots.
+const apiKeyAuthSnapshotVersion = 31 // v31: preserve key allowed_models, group force_openai_ultrafast, and group image_price_8k; invalidate incompatible v30 snapshots.
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -405,6 +405,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ImagePrice1K:                    groupForSnapshot.ImagePrice1K,
 			ImagePrice2K:                    groupForSnapshot.ImagePrice2K,
 			ImagePrice4K:                    groupForSnapshot.ImagePrice4K,
+			ImagePrice8K:                    groupForSnapshot.ImagePrice8K,
 			VideoRateIndependent:            groupForSnapshot.VideoRateIndependent,
 			VideoRateMultiplier:             groupForSnapshot.VideoRateMultiplier,
 			VideoPrice480P:                  groupForSnapshot.VideoPrice480P,
@@ -520,6 +521,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ImagePrice1K:                    snapshot.Group.ImagePrice1K,
 			ImagePrice2K:                    snapshot.Group.ImagePrice2K,
 			ImagePrice4K:                    snapshot.Group.ImagePrice4K,
+			ImagePrice8K:                    snapshot.Group.ImagePrice8K,
 			VideoRateIndependent:            snapshot.Group.VideoRateIndependent,
 			VideoRateMultiplier:             snapshot.Group.VideoRateMultiplier,
 			VideoPrice480P:                  snapshot.Group.VideoPrice480P,
