@@ -316,7 +316,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		}
 		upstreamReq.Header.Set("X-IDE-Type", "WorkBuddy")
 		upstreamReq.Header.Set("X-IDE-Name", "WorkBuddy")
-		upstreamReq.Header.Set("X-IDE-Version", codebuddy.ClientVersion())
+		codebuddy.ApplyClientIdentityHeaders(upstreamReq.Header)
 		upstreamReq.Header.Set("X-Private-Data", "false")
 		upstreamReq.Header.Set("X-Domain", "www.codebuddy.cn")
 		upstreamReq.Header.Set("X-Product", "SaaS")

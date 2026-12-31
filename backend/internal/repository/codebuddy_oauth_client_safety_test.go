@@ -111,10 +111,15 @@ func TestCodeBuddyOAuthClientRedactsInvalidProxy(t *testing.T) {
 
 func TestCodeBuddyRenewalWithOptionsUsesDynamicEndpointDomainAndUA(t *testing.T) {
 	var seenDomain, seenUA, seenPath string
+	var seenIdentity map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenDomain = r.Header.Get("X-Domain")
 		seenUA = r.Header.Get("User-Agent")
 		seenPath = r.URL.RequestURI()
+		seenIdentity = map[string]string{}
+		for _, k := range []string{"X-Client-Version", "X-Client-Platform", "X-Client-Product", "X-IDE-Version", "X-Product-Version"} {
+			seenIdentity[k] = r.Header.Get(k)
+		}
 		assert.Empty(t, r.Header.Values("Authorization"))
 		assert.Equal(t, "synthetic-rt", r.Header.Get("X-Refresh-Token"))
 		_, _ = io.WriteString(w, `{"code":0,"data":{"accessToken":"synthetic-at","refreshToken":"synthetic-rt2","expiresIn":3600}}`)
@@ -131,4 +136,5 @@ func TestCodeBuddyRenewalWithOptionsUsesDynamicEndpointDomainAndUA(t *testing.T)
 	require.Equal(t, "www.workbuddy.cn", seenDomain)
 	require.Equal(t, codebuddy.DefaultUserAgent(), seenUA)
 	require.Equal(t, "/v2/plugin/auth/token/refresh", seenPath)
+	require.Equal(t, codebuddy.ClientIdentityHeaders(), seenIdentity)
 }

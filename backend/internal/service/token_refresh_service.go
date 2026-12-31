@@ -1031,6 +1031,24 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 
 		// 不可重试错误（invalid_grant/invalid_client 等）直接标记 error 状态并返回
 		if isNonRetryableRefreshError(err) {
+			if account.IsCodeBuddyOAuth() && markCodeBuddyReauthRequired(ctx, s.accountRepo, account, infraerrors.Reason(err)) {
+				s.notifyAccountSchedulingBlocked(account, time.Now().Add(codeBuddyReauthCooldown), "codebuddy_reauth_required")
+				if s.tempUnschedCache != nil {
+					state := &TempUnschedState{
+						UntilUnix:       time.Now().Add(codeBuddyReauthCooldown).Unix(),
+						TriggeredAtUnix: time.Now().Unix(),
+						ErrorMessage:    "CodeBuddy OAuth reauthorization required",
+					}
+					if cacheErr := s.tempUnschedCache.SetTempUnsched(ctx, account.ID, state); cacheErr != nil {
+						slog.Warn("codebuddy_reauth_required.temp_unsched_cache_set_failed", "account_id", account.ID, "error", cacheErr)
+					}
+				}
+				return &accountPermanentRefreshError{
+					err:                     err,
+					persistentlyBlocked:     true,
+					cacheInvalidationFailed: false,
+				}
+			}
 			errorMsg := "Token refresh failed (non-retryable): " + logredact.RedactText(err.Error())
 			guardFailure := account.IsGrokOAuth() || account.IsCodeBuddyOAuth()
 			// Grok 走条件置错，可能因凭据已变而跳过，通知推迟到确认落库之后。

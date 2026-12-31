@@ -186,15 +186,21 @@ func (c *codebuddyOAuthClient) RefreshTokenWithOptions(ctx context.Context, refr
 	if strings.TrimSpace(c.refreshBaseURL) != "" {
 		targetBaseURL = c.refreshBaseURL
 	}
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("Content-Type", "application/json").
-		SetHeader("X-Domain", targetDomain).
-		SetHeader("X-Refresh-Token", refreshToken).
-		SetHeader("X-Auth-Refresh-Source", codebuddy.AuthSourcePlugin).
-		SetHeader("User-Agent", c.userAgent()).
-		SetBody("{}").
-		Post(codebuddy.BuildAuthTokenRefreshURL(targetBaseURL))
+	reqHeaders := http.Header{}
+	codebuddy.ApplyClientIdentityHeaders(reqHeaders)
+	reqHeaders.Set("Content-Type", "application/json")
+	reqHeaders.Set("X-Domain", targetDomain)
+	reqHeaders.Set("X-Refresh-Token", refreshToken)
+	reqHeaders.Set("X-Auth-Refresh-Source", codebuddy.AuthSourcePlugin)
+	reqHeaders.Set("User-Agent", c.userAgent())
+
+	req := client.R().SetContext(ctx).SetBody("{}")
+	for k, values := range reqHeaders {
+		for _, value := range values {
+			req.SetHeader(k, value)
+		}
+	}
+	resp, err := req.Post(codebuddy.BuildAuthTokenRefreshURL(targetBaseURL))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

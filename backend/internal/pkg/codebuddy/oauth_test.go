@@ -177,3 +177,33 @@ func TestDefaultUserAgent(t *testing.T) {
 		t.Fatalf("DefaultUserAgent() with full UA env = %q", got)
 	}
 }
+
+func TestClientIdentityHeaders(t *testing.T) {
+	t.Setenv("WORKBUDDY_CLIENT_VERSION", "")
+	t.Setenv("WORKBUDDY_CLIENT_PLATFORM", "")
+	t.Setenv("WORKBUDDY_CLIENT_PRODUCT", "")
+
+	want := map[string]string{
+		"X-Client-Version":  "5.14.2",
+		"X-Client-Platform": "macos",
+		"X-Client-Product":  "workbuddy-desktop",
+		"X-IDE-Version":     "5.14.2",
+		"X-Product-Version": "5.14.2",
+	}
+	got := ClientIdentityHeaders()
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("ClientIdentityHeaders()[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+
+	t.Setenv("WORKBUDDY_CLIENT_VERSION", "5.15.0")
+	t.Setenv("WORKBUDDY_CLIENT_PLATFORM", "windows")
+	t.Setenv("WORKBUDDY_CLIENT_PRODUCT", "codebuddy-desktop")
+	custom := ClientIdentityHeaders()
+	if custom["X-Client-Version"] != "5.15.0" || custom["X-IDE-Version"] != "5.15.0" ||
+		custom["X-Product-Version"] != "5.15.0" || custom["X-Client-Platform"] != "windows" ||
+		custom["X-Client-Product"] != "codebuddy-desktop" {
+		t.Fatalf("ClientIdentityHeaders() with env = %v", custom)
+	}
+}

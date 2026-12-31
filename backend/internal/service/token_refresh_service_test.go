@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ type tokenRefreshAccountRepo struct {
 	updateExtraCalls             int
 	lastErrorMessage             string
 	lastTempUnschedReason        string
+	lastTempUnschedUntil         time.Time
 	lastExtraUpdates             map[string]any
 	lastAccount                  *Account
 	updateErr                    error
@@ -119,6 +121,7 @@ func (r *tokenRefreshAccountRepo) ClearTempUnschedulable(ctx context.Context, id
 func (r *tokenRefreshAccountRepo) SetTempUnschedulable(ctx context.Context, id int64, until time.Time, reason string) error {
 	r.setTempUnschedCalls++
 	r.lastTempUnschedReason = reason
+	r.lastTempUnschedUntil = until
 	return r.setTempUnschedErr
 }
 
@@ -926,6 +929,31 @@ func TestTokenRefreshService_RefreshWithRetry_NonRetryableErrorAllPlatforms(t *t
 			require.Equal(t, 1, repo.setErrorCalls) // 所有平台不可重试错误都应 SetError
 		})
 	}
+}
+
+func TestTokenRefreshService_RefreshWithRetry_CodeBuddyNonRetryableMarksReauthAndLongCooldown(t *testing.T) {
+	account := codeBuddyTokenAccountForTest()
+	repo := &codeBuddyFailureRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			MaxRetries:          3,
+			RetryBackoffSeconds: 0,
+		},
+	}
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil)
+	refresher := &tokenRefresherStub{
+		err: infraerrors.New(http.StatusBadGateway, "CODEBUDDY_REFRESH_DENIED", "renewal failed: upstream status 401"),
+	}
+
+	err := service.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
+	require.Error(t, err)
+	require.Zero(t, repo.setErrorCalls, "CodeBuddy non-retryable must not toggle status=error")
+	require.Equal(t, 1, repo.setTempUnschedCalls)
+	require.Contains(t, repo.lastTempUnschedReason, "reauthorization required")
+	require.Equal(t, true, repo.lastExtraUpdates[codeBuddyReauthRequiredExtraKey])
+	require.Equal(t, "CODEBUDDY_REFRESH_DENIED", repo.lastExtraUpdates[codeBuddyReauthRequiredReasonExtraKey])
+	require.WithinDuration(t, time.Now().Add(codeBuddyReauthCooldown), repo.lastTempUnschedUntil, 5*time.Second)
 }
 
 func TestTokenRefreshService_RefreshWithRetry_NoRefreshTokenDoesNotTempUnschedule(t *testing.T) {

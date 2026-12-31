@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -87,6 +88,37 @@ func DefaultUserAgent() string {
 		return ua
 	}
 	return "WorkBuddy/" + ClientVersion() + " CLI/" + CLIVersion()
+}
+
+// ClientIdentityHeaders returns the official WorkBuddy client identity headers
+// produced by main/client-identity.js (buildClientIdentityHeaders +
+// buildDaemonClientVersionHeaders). Both the inference and token-refresh paths
+// must send the same identity set; sending only X-IDE-Version makes the
+// request look like a partially-updated client to the upstream.
+func ClientIdentityHeaders() map[string]string {
+	version := ClientVersion()
+	platform := sanitizeHeaderToken(os.Getenv("WORKBUDDY_CLIENT_PLATFORM"))
+	if platform == "" {
+		platform = "macos"
+	}
+	product := sanitizeHeaderToken(os.Getenv("WORKBUDDY_CLIENT_PRODUCT"))
+	if product == "" {
+		product = "workbuddy-desktop"
+	}
+	return map[string]string{
+		"X-Client-Version":  version,
+		"X-Client-Platform": platform,
+		"X-Client-Product":  product,
+		"X-IDE-Version":     version,
+		"X-Product-Version": version,
+	}
+}
+
+// ApplyClientIdentityHeaders sets the WorkBuddy client identity headers on h.
+func ApplyClientIdentityHeaders(h http.Header) {
+	for k, v := range ClientIdentityHeaders() {
+		h.Set(k, v)
+	}
 }
 
 func sanitizeHeaderValue(raw string) string {

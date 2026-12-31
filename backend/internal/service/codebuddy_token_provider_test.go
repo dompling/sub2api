@@ -428,7 +428,7 @@ func TestTokenRefreshServiceCodeBuddyForceRefreshLifecycle(t *testing.T) {
 		require.Equal(t, 1, repo.clearTempCalls)
 	})
 
-	t.Run("non_retryable_sets_error_and_clears_force_flag", func(t *testing.T) {
+	t.Run("non_retryable_marks_reauth_and_long_cooldown_without_setting_error", func(t *testing.T) {
 		account := codeBuddyTokenAccountForTest()
 		account.Credentials["expires_at"] = time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339)
 		account.Extra = codeBuddyForceTokenRefreshExtra("401_invalid")
@@ -443,10 +443,12 @@ func TestTokenRefreshServiceCodeBuddyForceRefreshLifecycle(t *testing.T) {
 
 		err := svc.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
 		require.Error(t, err)
-		require.Equal(t, 1, repo.setErrorCalls)
-		require.Zero(t, repo.setTempUnschedCalls)
+		require.Zero(t, repo.setErrorCalls)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
 		require.Equal(t, 1, repo.updateExtraCalls)
-		require.Equal(t, false, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+		require.Equal(t, true, repo.lastExtraUpdates[codeBuddyReauthRequiredExtraKey])
+		require.Equal(t, "CODEBUDDY_REFRESH_DENIED", repo.lastExtraUpdates[codeBuddyReauthRequiredReasonExtraKey])
+		require.WithinDuration(t, time.Now().Add(codeBuddyReauthCooldown), repo.lastTempUnschedUntil, 5*time.Second)
 	})
 }
 
