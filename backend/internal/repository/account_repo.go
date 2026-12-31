@@ -1753,7 +1753,7 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 	expectedProxyID *int64,
 	errorMsg string,
 ) (bool, error) {
-	return r.setOAuthRefreshErrorIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, errorMsg)
+	return r.setOAuthErrorIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, errorMsg)
 }
 
 func (r *accountRepository) SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged(
@@ -1763,16 +1763,19 @@ func (r *accountRepository) SetCodeBuddyOAuthRefreshErrorIfCredentialsUnchanged(
 	expectedProxyID *int64,
 	errorMsg string,
 ) (bool, error) {
-	return r.setOAuthRefreshErrorIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, errorMsg)
+	return r.setOAuthErrorIfCredentialsUnchanged(ctx, id, service.PlatformCodeBuddy, expectedCredentials, expectedProxyID, errorMsg)
 }
 
-func (r *accountRepository) setOAuthRefreshErrorIfCredentialsUnchanged(
-	ctx context.Context,
-	id int64,
-	platform string,
-	expectedCredentials map[string]any,
-	expectedProxyID *int64,
-	errorMsg string,
+// SetOpenAIOAuthErrorIfCredentialsUnchanged applies a quota rejection only to
+// the active credentials used by the request, even if reauthorization races it.
+func (r *accountRepository) SetOpenAIOAuthErrorIfCredentialsUnchanged(
+	ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, errorMsg string,
+) (bool, error) {
+	return r.setOAuthErrorIfCredentialsUnchanged(ctx, id, service.PlatformOpenAI, expectedCredentials, expectedProxyID, errorMsg)
+}
+
+func (r *accountRepository) setOAuthErrorIfCredentialsUnchanged(
+	ctx context.Context, id int64, platform string, expectedCredentials map[string]any, expectedProxyID *int64, errorMsg string,
 ) (bool, error) {
 	if r == nil || r.sql == nil {
 		return false, errors.New("account repository SQL executor is not configured")
@@ -2510,6 +2513,34 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 	return true, nil
 }
 
+// ClearAnthropicOAuthRateLimitIfObserved clears exactly the Anthropic OAuth
+// account-level rate-limit generation observed by a successful usage refresh.
+func (r *accountRepository) ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	updated, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.PlatformEQ(service.PlatformAnthropic),
+			dbaccount.TypeEQ(service.AccountTypeOAuth),
+			dbaccount.RateLimitedAtEQ(observedLimitedAt),
+			dbaccount.RateLimitResetAtEQ(observedResetAt),
+		).
+		ClearRateLimitedAt().
+		ClearRateLimitResetAt().
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	if updated == 0 {
+		r.syncSchedulerAccountSnapshot(ctx, id)
+		return false, nil
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue Anthropic rate-limit clear failed: account=%d err=%v", id, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 // SetRateLimitedIfUnchanged atomically applies a rate-limit reset only while the
 // account still carries exactly the generation the caller observed: its
 // UpdatedAt row version, its RateLimitedAt and its RateLimitResetAt (nil means
@@ -3230,6 +3261,16 @@ func ollamaCloudUsageSnapshotClearRequested(extra map[string]any) bool {
 	return ok && value == nil
 }
 
+func codexVideoReadBridgeClearRequested(extra map[string]any) bool {
+	value, ok := extra[service.CodexVideoReadBridgeExtraKey]
+	return ok && value == nil
+}
+
+func codexVideoReadBridgeLegacyClearRequested(extra map[string]any) bool {
+	value, ok := extra[service.CodexVideoReadBridgeLegacyExtraKey]
+	return ok && value == nil
+}
+
 func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates service.AccountBulkUpdate) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -3362,8 +3403,14 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND COALESCE(btrim("+credentialPlaceholder+"::jsonb ->> 'account_mode') <> 'zen', true) IS NOT TRUE")
 	}
 
-	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	_, changesBaseURL := updates.Credentials["base_url"]
+	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	resetTier := changesBaseURL && !explicitTier
+	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
+		if resetTier {
+			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
+		}
 		if len(updates.Extra) > 0 {
 			payload, err := json.Marshal(updates.Extra)
 			if err != nil {
@@ -3377,6 +3424,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			}
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"
+			}
+			if codexVideoReadBridgeClearRequested(updates.Extra) {
+				extraExpression = "(" + extraExpression + ") - '" + service.CodexVideoReadBridgeExtraKey + "'"
+			}
+			if codexVideoReadBridgeClearRequested(updates.Extra) || codexVideoReadBridgeLegacyClearRequested(updates.Extra) {
+				extraExpression = "(" + extraExpression + ") - '" + service.CodexVideoReadBridgeLegacyExtraKey + "'"
+				extraExpression = "(CASE WHEN jsonb_typeof((" + extraExpression + ") -> 'openai') = 'object' THEN (" + extraExpression + ") || jsonb_build_object('openai', ((" + extraExpression + ") -> 'openai') - '" + service.CodexVideoReadBridgeExtraKey + "' - '" + service.CodexVideoReadBridgeLegacyExtraKey + "') ELSE (" + extraExpression + ") END)"
 			}
 		}
 		eligibleAccount := "platform IN (" + ollamaCloudUsagePlatformsSQL + ") AND type = 'apikey'"
