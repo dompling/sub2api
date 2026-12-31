@@ -55,13 +55,13 @@ const (
 // officialRefreshEndpointHosts 对齐 WorkBuddy 5.14.2 product.json officialEndpoints 白名单。
 // 当账号凭据中的 domain 命中该白名单且未配置自定义非默认 base_url 时，刷新请求按会话域选站。
 var officialRefreshEndpointHosts = map[string]struct{}{
-	"www.workbuddy.cn":               {},
-	"staging.workbuddy.cn":           {},
-	"wb.tencentbuddy.com":            {},
-	"copilot.tencent.com":            {},
-	"staging-copilot.tencent.com":    {},
-	"www.codebuddy.ai":               {},
-	"staging-codebuddy.tencent.com":  {},
+	"www.workbuddy.cn":              {},
+	"staging.workbuddy.cn":          {},
+	"wb.tencentbuddy.com":           {},
+	"copilot.tencent.com":           {},
+	"staging-copilot.tencent.com":   {},
+	"www.codebuddy.ai":              {},
+	"staging-codebuddy.tencent.com": {},
 }
 
 // ClientVersion 返回当前生效的 WorkBuddy 客户端版本号（支持 WORKBUDDY_CLIENT_VERSION 覆盖）。
