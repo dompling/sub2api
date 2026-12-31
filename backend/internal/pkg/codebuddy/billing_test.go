@@ -2,6 +2,8 @@ package codebuddy
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 )
 
@@ -56,5 +58,16 @@ func TestParseBillingResponse(t *testing.T) {
 	got := SumBillingUsage(resp.Data.Response.Data)
 	if got.TotalCapacity != 3500 || got.Remaining != 3496.75 || got.Used != 3.25 {
 		t.Errorf("unexpected sums: %+v", got)
+	}
+}
+
+func TestBillingHTTPStatusError(t *testing.T) {
+	err := error(&BillingHTTPStatusError{StatusCode: http.StatusUnauthorized, Body: "unauthorized"})
+	var statusErr *BillingHTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected BillingHTTPStatusError 401, got %v", err)
+	}
+	if err.Error() != "codebuddy billing returned HTTP 401: unauthorized" {
+		t.Fatalf("unexpected error text: %s", err.Error())
 	}
 }

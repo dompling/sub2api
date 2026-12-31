@@ -40,7 +40,12 @@ type CheckinOutcome struct {
 	Detail string  `json:"detail"`
 }
 
-type WorkBuddyCheckinProvider struct{ tokens *CodeBuddyTokenProvider }
+type workBuddyDailyCheckinFunc func(ctx context.Context, token, uid, domain, enterpriseID, deviceToken, proxyURL string) (int, codebuddy.WorkBuddyCheckinResponse, error)
+
+type WorkBuddyCheckinProvider struct {
+	tokens       *CodeBuddyTokenProvider
+	dailyCheckin workBuddyDailyCheckinFunc
+}
 
 func NewWorkBuddyCheckinProvider(tokens *CodeBuddyTokenProvider) *WorkBuddyCheckinProvider {
 	return &WorkBuddyCheckinProvider{tokens: tokens}
@@ -100,7 +105,23 @@ func (p *WorkBuddyCheckinProvider) Checkin(ctx context.Context, a *Account) Chec
 	if deviceToken == "" {
 		deviceToken = strings.TrimSpace(os.Getenv("WORKBUDDY_DEVICE_TOKEN"))
 	}
-	status, body, err := codebuddy.DailyCheckin(ctx, token, uid, a.GetCredential("domain"), enterpriseID, deviceToken, proxy)
+	checkinFn := p.dailyCheckin
+	if checkinFn == nil {
+		checkinFn = codebuddy.DailyCheckin
+	}
+	status, body, err := checkinFn(ctx, token, uid, a.GetCredential("domain"), enterpriseID, deviceToken, proxy)
+	if status == http.StatusUnauthorized {
+		if refreshedToken, refreshErr := p.tokens.ForceRefreshAccessToken(ctx, a, token, "checkin_401"); refreshErr == nil && strings.TrimSpace(refreshedToken) != "" {
+			retryUID := workBuddyAccountValue(a, "uid")
+			if retryUID == "" {
+				retryUID = workBuddyJWTSubject(refreshedToken)
+			}
+			if retryUID == "" {
+				retryUID = uid
+			}
+			status, body, err = checkinFn(ctx, refreshedToken, retryUID, a.GetCredential("domain"), enterpriseID, deviceToken, proxy)
+		}
+	}
 	return classifyWorkBuddyCheckin(status, body, err)
 }
 

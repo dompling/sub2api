@@ -87,3 +87,93 @@ func TestSessionStore(t *testing.T) {
 		t.Fatal("expected session deleted")
 	}
 }
+
+func TestResolveRefreshTarget(t *testing.T) {
+	tests := []struct {
+		name       string
+		baseURL    string
+		domain     string
+		wantBase   string
+		wantDomain string
+	}{
+		{
+			name:       "legacy_empty_defaults_to_copilot_and_codebuddy_domain",
+			baseURL:    "",
+			domain:     "",
+			wantBase:   "https://copilot.tencent.com",
+			wantDomain: "www.codebuddy.cn",
+		},
+		{
+			name:       "legacy_default_base_with_codebuddy_domain_preserves_compat",
+			baseURL:    DefaultBaseURL,
+			domain:     "www.codebuddy.cn",
+			wantBase:   "https://copilot.tencent.com",
+			wantDomain: "www.codebuddy.cn",
+		},
+		{
+			name:       "workbuddy_session_domain_selects_official_workbuddy_origin",
+			baseURL:    DefaultBaseURL,
+			domain:     "www.workbuddy.cn",
+			wantBase:   "https://www.workbuddy.cn",
+			wantDomain: "www.workbuddy.cn",
+		},
+		{
+			name:       "workbuddy_international_domain_selects_official_origin",
+			baseURL:    "",
+			domain:     "https://www.codebuddy.ai/",
+			wantBase:   "https://www.codebuddy.ai",
+			wantDomain: "www.codebuddy.ai",
+		},
+		{
+			name:       "identity_only_domain_keeps_default_base_and_preserves_domain_header",
+			baseURL:    DefaultBaseURL,
+			domain:     "tencent.sso.codebuddy.cn",
+			wantBase:   "https://copilot.tencent.com",
+			wantDomain: "tencent.sso.codebuddy.cn",
+		},
+		{
+			name:       "explicit_custom_base_url_takes_precedence",
+			baseURL:    "https://custom.internal.example/",
+			domain:     "www.workbuddy.cn",
+			wantBase:   "https://custom.internal.example",
+			wantDomain: "www.workbuddy.cn",
+		},
+		{
+			name:       "explicit_custom_base_url_without_domain_derives_host",
+			baseURL:    "https://www.workbuddy.cn/",
+			domain:     "",
+			wantBase:   "https://www.workbuddy.cn",
+			wantDomain: "www.workbuddy.cn",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotBase, gotDomain := ResolveRefreshTarget(tc.baseURL, tc.domain)
+			if gotBase != tc.wantBase || gotDomain != tc.wantDomain {
+				t.Fatalf("ResolveRefreshTarget(%q, %q) = (%q, %q), want (%q, %q)",
+					tc.baseURL, tc.domain, gotBase, gotDomain, tc.wantBase, tc.wantDomain)
+			}
+		})
+	}
+}
+
+func TestDefaultUserAgent(t *testing.T) {
+	t.Setenv("WORKBUDDY_USER_AGENT", "")
+	t.Setenv("WORKBUDDY_CLIENT_VERSION", "")
+	t.Setenv("WORKBUDDY_CLI_VERSION", "")
+	if got := DefaultUserAgent(); got != "WorkBuddy/5.14.2 CLI/2.191.1" {
+		t.Fatalf("DefaultUserAgent() = %q, want %q", got, "WorkBuddy/5.14.2 CLI/2.191.1")
+	}
+
+	t.Setenv("WORKBUDDY_CLIENT_VERSION", "5.15.0")
+	t.Setenv("WORKBUDDY_CLI_VERSION", "2.200.0")
+	if got := DefaultUserAgent(); got != "WorkBuddy/5.15.0 CLI/2.200.0" {
+		t.Fatalf("DefaultUserAgent() with version env = %q", got)
+	}
+
+	t.Setenv("WORKBUDDY_USER_AGENT", "WorkBuddy/5.16.0 CLI/2.210.0")
+	if got := DefaultUserAgent(); got != "WorkBuddy/5.16.0 CLI/2.210.0" {
+		t.Fatalf("DefaultUserAgent() with full UA env = %q", got)
+	}
+}

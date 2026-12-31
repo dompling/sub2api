@@ -275,7 +275,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
-	if s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
+	if s.rateLimitService != nil && account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformCodeBuddy) {
 		s.rateLimitService.ResetOpenAI403Counter(ctx, account.ID)
 	}
 	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)

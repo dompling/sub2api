@@ -140,6 +140,136 @@ func TestHandleUpstreamError_CodeBuddyCredential403StillDisablesAccount(t *testi
 	require.Zero(t, h.counter.increments)
 }
 
+func TestHandleUpstreamError_CodeBuddyPermanent403ImmediatelyDisables(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"code":"account_banned","message":"forbidden"}}`,
+		`{"error":{"code":"forbidden","message":"account banned permanently"}}`,
+		`{"error":{"code":"token_revoked","message":"credential revoked"}}`,
+		`{"code":403,"msg":"账号已封禁"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			h := newOpenAI403TestHarness(t, 809, 1, 2, 3)
+			h.account.Platform = PlatformCodeBuddy
+			require.True(t, h.handle(body))
+			require.Equal(t, 1, h.repo.setErrorCalls)
+			require.Zero(t, h.repo.tempCalls)
+			require.Zero(t, h.counter.increments)
+		})
+	}
+}
+
+func TestHandleUpstreamError_CodeBuddyBroadPolicy403UsesBoundedCooldown(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"code":"policy_violation","message":"rate limit violation"}}`,
+		`{"error":{"code":"forbidden","message":"terms of service policy check"}}`,
+		`{"code":403,"msg":"风控拦截，请稍后再试"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			h := newOpenAI403TestHarness(t, 815, 1)
+			h.account.Platform = PlatformCodeBuddy
+			require.True(t, h.handle(body))
+			require.Zero(t, h.repo.setErrorCalls)
+			require.Equal(t, 1, h.repo.tempCalls)
+			require.Equal(t, 1, h.counter.increments)
+		})
+	}
+}
+
+func TestHandleUpstreamError_CodeBuddyStructured403EscalatesWithBoundedCooldown(t *testing.T) {
+	h := newOpenAI403TestHarness(t, 810, 1, 2, 3)
+	h.account.Platform = PlatformCodeBuddy
+	body := `{"error":{"code":"forbidden","message":"temporarily forbidden by policy"}}`
+
+	// First two structured 403s cool down temporarily without marking status=error.
+	require.True(t, h.handle(body))
+	require.Equal(t, 0, h.repo.setErrorCalls)
+	require.Equal(t, 1, h.repo.tempCalls)
+	require.Contains(t, h.repo.lastTempReason, "CodeBuddy 403 temporary cooldown (1/3)")
+
+	require.True(t, h.handle(body))
+	require.Equal(t, 0, h.repo.setErrorCalls)
+	require.Equal(t, 2, h.repo.tempCalls)
+	require.Contains(t, h.repo.lastTempReason, "CodeBuddy 403 temporary cooldown (2/3)")
+
+	// Third consecutive structured 403 escalates to permanent SetError.
+	require.True(t, h.handle(body))
+	require.Equal(t, 1, h.repo.setErrorCalls)
+	require.Contains(t, h.repo.lastErrorMsg, "consecutive_403=3/3")
+	require.Equal(t, 3, h.counter.increments)
+}
+
+func TestHandleUpstreamError_CodeBuddyStructured403WithoutCounterUsesCooldown(t *testing.T) {
+	t.Run("nil_counter", func(t *testing.T) {
+		repo := &rateLimitAccountRepoStub{}
+		svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		account := &Account{ID: 811, Platform: PlatformCodeBuddy, Type: AccountTypeOAuth}
+		require.True(t, svc.HandleUpstreamError(context.Background(), account, http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"forbidden"}}`)))
+		require.Zero(t, repo.setErrorCalls)
+		require.Equal(t, 1, repo.tempCalls)
+		require.Contains(t, repo.lastTempReason, "CodeBuddy 403 temporary cooldown:")
+	})
+
+	t.Run("counter_error", func(t *testing.T) {
+		h := newOpenAI403TestHarness(t, 812)
+		h.account.Platform = PlatformCodeBuddy
+		h.counter.err = context.DeadlineExceeded
+		require.True(t, h.handle(`{"error":{"message":"forbidden"}}`))
+		require.Zero(t, h.repo.setErrorCalls)
+		require.Equal(t, 1, h.repo.tempCalls)
+	})
+}
+
+func TestHandleUpstreamError_CodeBuddyOAuth401MarksForceRefreshAndTempUnsched(t *testing.T) {
+	t.Run("with_refresh_token", func(t *testing.T) {
+		repo := &rateLimitAccountRepoStub{}
+		invalidator := &tokenCacheInvalidatorRecorder{}
+		blocker := &runtimeBlockRecorder{}
+		svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		svc.SetTokenCacheInvalidator(invalidator)
+		svc.SetAccountRuntimeBlocker(blocker)
+		account := &Account{
+			ID:       813,
+			Platform: PlatformCodeBuddy,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":  "stale-cb-token",
+				"refresh_token": "cb-refresh-token",
+				"expires_at":    time.Now().Add(12 * time.Hour).UTC().Format(time.RFC3339),
+			},
+		}
+
+		shouldDisable := svc.HandleUpstreamError(context.Background(), account, http.StatusUnauthorized, http.Header{}, []byte(`{"error":{"message":"unauthorized"}}`))
+		require.True(t, shouldDisable)
+		require.Zero(t, repo.setErrorCalls)
+		require.Equal(t, 1, repo.tempCalls)
+		require.Equal(t, 1, repo.updateExtraCalls)
+		require.Equal(t, true, repo.lastExtraUpdates[codeBuddyForceTokenRefreshExtraKey])
+		require.Equal(t, "401_invalid", repo.lastExtraUpdates[codeBuddyForceTokenRefreshReasonExtraKey])
+		require.True(t, accountNeedsCodeBuddyForceTokenRefresh(account))
+		require.Len(t, invalidator.accounts, 1)
+		require.Len(t, blocker.until, 1)
+	})
+
+	t.Run("without_refresh_token_disables", func(t *testing.T) {
+		repo := &rateLimitAccountRepoStub{}
+		svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		account := &Account{
+			ID:       814,
+			Platform: PlatformCodeBuddy,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token": "stale-cb-token",
+			},
+		}
+
+		shouldDisable := svc.HandleUpstreamError(context.Background(), account, http.StatusUnauthorized, http.Header{}, []byte(`{"error":{"message":"unauthorized"}}`))
+		require.True(t, shouldDisable)
+		require.Equal(t, 1, repo.setErrorCalls)
+		require.Zero(t, repo.tempCalls)
+		require.Zero(t, repo.updateExtraCalls)
+	})
+}
+
 func TestCodeBuddyEdge403DoesNotRetrySameOAuthAccount(t *testing.T) {
 	h := newOpenAI403TestHarness(t, 808)
 	h.account.Platform = PlatformCodeBuddy

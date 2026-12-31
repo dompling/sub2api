@@ -316,12 +316,12 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		}
 		upstreamReq.Header.Set("X-IDE-Type", "WorkBuddy")
 		upstreamReq.Header.Set("X-IDE-Name", "WorkBuddy")
-		upstreamReq.Header.Set("X-IDE-Version", "5.2.5")
+		upstreamReq.Header.Set("X-IDE-Version", codebuddy.ClientVersion())
 		upstreamReq.Header.Set("X-Private-Data", "false")
 		upstreamReq.Header.Set("X-Domain", "www.codebuddy.cn")
 		upstreamReq.Header.Set("X-Product", "SaaS")
 		upstreamReq.Header.Set("X-Requested-With", "XMLHttpRequest")
-		upstreamReq.Header.Set("User-Agent", "WorkBuddy/5.2.5 WorkBuddy/5.2.5 CLI/2.106.4")
+		upstreamReq.Header.Set("User-Agent", codebuddy.DefaultUserAgent())
 		if uid := account.GetCredential("uid"); uid != "" {
 			upstreamReq.Header.Set("X-User-Id", uid)
 		}

@@ -151,13 +151,36 @@ func (s *CodeBuddyOAuthService) ExchangeState(ctx context.Context, input *CodeBu
 	return info, nil
 }
 
+// CodeBuddyRefreshOptions carries account-scoped endpoint and domain hints for
+// token renewal without changing the baseline CodeBuddyOAuthClient interface.
+type CodeBuddyRefreshOptions struct {
+	BaseURL string
+	Domain  string
+}
+
+type codeBuddyOAuthRefreshWithOptionsClient interface {
+	RefreshTokenWithOptions(ctx context.Context, refreshToken, proxyURL string, opts CodeBuddyRefreshOptions) (*codebuddy.TokenResponse, error)
+}
+
 // RefreshToken 用 refreshToken 刷新 token 对。
 func (s *CodeBuddyOAuthService) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*CodeBuddyTokenInfo, error) {
+	return s.refreshTokenWithOptions(ctx, refreshToken, proxyURL, CodeBuddyRefreshOptions{})
+}
+
+func (s *CodeBuddyOAuthService) refreshTokenWithOptions(ctx context.Context, refreshToken, proxyURL string, opts CodeBuddyRefreshOptions) (*CodeBuddyTokenInfo, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_NO_REFRESH_TOKEN", "refresh_token is required")
 	}
-	tokenResp, err := s.oauthClient.RefreshToken(ctx, refreshToken, proxyURL)
+	var (
+		tokenResp *codebuddy.TokenResponse
+		err       error
+	)
+	if withOpts, ok := s.oauthClient.(codeBuddyOAuthRefreshWithOptionsClient); ok {
+		tokenResp, err = withOpts.RefreshTokenWithOptions(ctx, refreshToken, proxyURL, opts)
+	} else {
+		tokenResp, err = s.oauthClient.RefreshToken(ctx, refreshToken, proxyURL)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +213,10 @@ func (s *CodeBuddyOAuthService) RefreshAccountToken(ctx context.Context, account
 	if strings.TrimSpace(refreshToken) == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "CODEBUDDY_NO_REFRESH_TOKEN", "no refresh token available")
 	}
-	return s.RefreshToken(ctx, refreshToken, proxyURL)
+	return s.refreshTokenWithOptions(ctx, refreshToken, proxyURL, CodeBuddyRefreshOptions{
+		BaseURL: account.GetCodeBuddyBaseURL(),
+		Domain:  account.GetCredential("domain"),
+	})
 }
 
 // BuildAccountCredentials 将 token 信息转为账号 credentials（含可用模型与模型映射）。

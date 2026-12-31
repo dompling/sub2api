@@ -14,6 +14,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
+// BillingHTTPStatusError represents a non-2xx HTTP status from the billing endpoint.
+type BillingHTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *BillingHTTPStatusError) Error() string {
+	return fmt.Sprintf("codebuddy billing returned HTTP %d: %s", e.StatusCode, e.Body)
+}
+
 // BillingBaseURL 是 CodeBuddy 计费（额度）接口所在域名（与 copilot.tencent.com 不同源）。
 const BillingBaseURL = "https://www.workbuddy.cn"
 
@@ -163,7 +173,10 @@ func GetUserResource(ctx context.Context, accessToken, userID, proxyURL string) 
 		return nil, nil, fmt.Errorf("read billing response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("codebuddy billing returned HTTP %d: %s", resp.StatusCode, logredact.RedactText(string(body), "accessToken", "refreshToken"))
+		return nil, nil, &BillingHTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Body:       logredact.RedactText(string(body), "accessToken", "refreshToken"),
+		}
 	}
 
 	var parsed BillingUserResourceResponse
