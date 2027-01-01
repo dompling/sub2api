@@ -248,7 +248,7 @@ func TestCodeBuddyOutputLimitCoversBothTokenFields(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := codeBuddyRawChatCompletionsTestAccount()
 	account.Credentials["codebuddy_models_meta"] = `[{"id":"glm-5.2","max_output_tokens":64000}]`
-	body, changed = svc.applyCodeBuddyMaxTokensLimit(context.Background(), []byte(`{"model":"glm-5.2","max_completion_tokens":100000}`), account, "synthetic-token")
+	body, changed, _ = svc.applyCodeBuddyMaxTokensLimitWithToken(context.Background(), []byte(`{"model":"glm-5.2","max_completion_tokens":100000}`), account, "synthetic-token")
 	require.True(t, changed)
 	require.EqualValues(t, 64000, gjson.GetBytes(body, "max_completion_tokens").Int())
 }

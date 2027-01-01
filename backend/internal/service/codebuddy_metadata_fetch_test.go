@@ -232,10 +232,12 @@ func TestCodeBuddyMetadataFetchCancellationDoesNotPoisonCache(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}()
-	require.Empty(t, svc.getCodeBuddyModelMeta(ctx, account, "fresh-token"))
+	metas, _ := svc.getCodeBuddyModelMetaWithToken(ctx, account, "fresh-token")
+	require.Empty(t, metas)
 	_, exists := codeBuddyMetaCache.Load(account.ID)
 	require.False(t, exists, "caller cancellation must not suppress a later valid request")
-	require.Len(t, svc.getCodeBuddyModelMeta(context.Background(), account, "fresh-token"), 1)
+	metas, _ = svc.getCodeBuddyModelMetaWithToken(context.Background(), account, "fresh-token")
+	require.Len(t, metas, 1)
 	require.EqualValues(t, 2, requests.Load())
 }
 
@@ -254,16 +256,19 @@ func TestCodeBuddyMetadataFetchNegativeCacheExpires(t *testing.T) {
 	account.Credentials["base_url"] = server.URL
 	defer codeBuddyMetaCache.Delete(account.ID)
 	svc := &OpenAIGatewayService{}
-	require.Empty(t, svc.getCodeBuddyModelMeta(context.Background(), account, "fresh-token"))
+	metas, _ := svc.getCodeBuddyModelMetaWithToken(context.Background(), account, "fresh-token")
+	require.Empty(t, metas)
 	cached, exists := codeBuddyMetaCache.Load(account.ID)
 	require.True(t, exists)
 	entry := cached.(codeBuddyMetaCacheEntry)
 	require.Greater(t, time.Until(entry.exp), time.Duration(0))
 	require.LessOrEqual(t, time.Until(entry.exp), 30*time.Second)
-	require.Empty(t, svc.getCodeBuddyModelMeta(context.Background(), account, "fresh-token"))
+	metas, _ = svc.getCodeBuddyModelMetaWithToken(context.Background(), account, "fresh-token")
+	require.Empty(t, metas)
 	require.EqualValues(t, 1, requests.Load())
 	entry.exp = time.Now().Add(-time.Second)
 	codeBuddyMetaCache.Store(account.ID, entry)
-	require.Len(t, svc.getCodeBuddyModelMeta(context.Background(), account, "fresh-token"), 1)
+	metas, _ = svc.getCodeBuddyModelMetaWithToken(context.Background(), account, "fresh-token")
+	require.Len(t, metas, 1)
 	require.EqualValues(t, 2, requests.Load())
 }

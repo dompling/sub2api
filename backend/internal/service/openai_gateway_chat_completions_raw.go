@@ -383,16 +383,10 @@ type codeBuddyMetaCacheEntry struct {
 	exp   time.Time
 }
 
-// applyCodeBuddyMaxTokensLimit 对 CodeBuddy 请求体的两种输出 token 字段施加
-// /v3/config 声明的 maxOutputTokens 上限。
-// 返回 (修改后的 body, 是否发生截断)。
-func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimit(ctx context.Context, body []byte, account *Account, accessToken string) ([]byte, bool) {
-	limited, changed, _ := s.applyCodeBuddyMaxTokensLimitWithToken(ctx, body, account, accessToken)
-	return limited, changed
-}
-
-// applyCodeBuddyMaxTokensLimitWithToken 在 applyCodeBuddyMaxTokensLimit 基础上返回有效 accessToken
+// applyCodeBuddyMaxTokensLimitWithToken 对 CodeBuddy 请求体的两种输出 token 字段施加
+// /v3/config 声明的 maxOutputTokens 上限，并返回有效 accessToken
 // （若配置请求 401 触发统一换票则返回新票，供后续对话请求继续使用）。
+// 返回 (修改后的 body, 是否发生截断, 有效 token)。
 func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimitWithToken(ctx context.Context, body []byte, account *Account, accessToken string) ([]byte, bool, string) {
 	requested := gjson.GetBytes(body, "max_tokens")
 	completionRequested := gjson.GetBytes(body, "max_completion_tokens")
@@ -421,14 +415,9 @@ func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimitWithToken(ctx context
 	return body, false, effectiveToken
 }
 
-// getCodeBuddyModelMeta 返回账号的 CodeBuddy 模型元数据。
+// getCodeBuddyModelMetaWithToken 返回账号的 CodeBuddy 模型元数据与有效 accessToken。
 // 优先使用 OAuth 同步持久化的 credentials；缺失时使用已获取的有效 token 拉取。
 // 成功缓存 10 分钟，配置请求失败短暂缓存，避免每条消息重复打向上游。
-func (s *OpenAIGatewayService) getCodeBuddyModelMeta(ctx context.Context, account *Account, accessToken string) []codebuddy.ModelInfo {
-	metas, _ := s.getCodeBuddyModelMetaWithToken(ctx, account, accessToken)
-	return metas
-}
-
 func (s *OpenAIGatewayService) getCodeBuddyModelMetaWithToken(ctx context.Context, account *Account, accessToken string) ([]codebuddy.ModelInfo, string) {
 	if ctx.Err() != nil {
 		return nil, accessToken
