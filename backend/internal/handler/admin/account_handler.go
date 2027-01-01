@@ -3085,14 +3085,25 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		for _, id := range account.GetCodeBuddyModels() {
 			models = append(models, codebuddy.ModelInfo{ID: id, Name: id, DisplayName: id})
 		}
-		if at := account.GetCodeBuddyAccessToken(); at != "" {
+		var (
+			live []codebuddy.ModelInfo
+			err  error
+		)
+		if h.accountTestService != nil {
+			live, err = h.accountTestService.FetchCodeBuddyAvailableModels(c.Request.Context(), account)
+		} else if fetcher, ok := h.adminService.(interface {
+			FetchCodeBuddyAvailableModels(context.Context, *service.Account) ([]codebuddy.ModelInfo, error)
+		}); ok {
+			live, err = fetcher.FetchCodeBuddyAvailableModels(c.Request.Context(), account)
+		} else if at := account.GetCodeBuddyAccessToken(); at != "" {
 			proxyURL := ""
 			if account.Proxy != nil {
 				proxyURL = account.Proxy.URL()
 			}
-			if live, err := codebuddy.FetchEnabledModels(c.Request.Context(), at, account.GetCredential("uid"), proxyURL); err == nil && len(live) > 0 {
-				models = live
-			}
+			live, err = codebuddy.FetchEnabledModelsFromBaseURL(c.Request.Context(), account.GetCodeBuddyBaseURL(), at, account.GetCredential("uid"), proxyURL)
+		}
+		if err == nil && len(live) > 0 {
+			models = live
 		}
 		response.Success(c, models)
 		return

@@ -3,10 +3,15 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -464,6 +469,255 @@ func TestTokenRefreshServiceCodeBuddyForceRefreshLifecycle(t *testing.T) {
 		require.Equal(t, "CODEBUDDY_REFRESH_DENIED", repo.lastExtraUpdates[codeBuddyReauthRequiredReasonExtraKey])
 		require.WithinDuration(t, time.Now().Add(codeBuddyReauthCooldown), repo.lastTempUnschedUntil, 5*time.Second)
 	})
+}
+
+func TestCodeBuddyShortCooldown(t *testing.T) {
+	for _, scenario := range []string{"recent_success", "failed_attempt", "elapsed", "other_account"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := codeBuddyTokenAccountForTest()
+			account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+			account.Credentials["access_token"] = "rejected"
+			repo := &codeBuddyFailureRepo{}
+			repo.accountsByID = map[int64]*Account{account.ID: account}
+			provider := NewCodeBuddyTokenProvider(repo, nil)
+			executor := &refreshAPIExecutorStub{err: errors.New("temporary failure")}
+			provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, nil), executor)
+			force := func() {
+				token, err := provider.ForceRefreshAccessToken(context.Background(), account, "rejected", "checkin_401")
+				require.Error(t, err)
+				require.Empty(t, token)
+			}
+			switch scenario {
+			case "recent_success":
+				account.Credentials["_token_version"] = time.Now().UnixMilli()
+				force()
+				require.Zero(t, executor.refreshCalls)
+				require.Zero(t, repo.setTempUnschedCalls)
+			case "failed_attempt":
+				force()
+				force()
+				require.Equal(t, 1, executor.refreshCalls)
+				require.Equal(t, 1, repo.setTempUnschedCalls)
+			case "elapsed":
+				account.Credentials["_token_version"] = time.Now().Add(-31 * time.Second).UnixMilli()
+				force()
+				require.Equal(t, 1, executor.refreshCalls)
+			case "other_account":
+				force()
+				account = codeBuddyTokenAccountForTest()
+				account.ID++
+				account.Credentials["access_token"] = "rejected"
+				repo.accountsByID[account.ID] = account
+				force()
+				require.Equal(t, 2, executor.refreshCalls)
+			}
+		})
+	}
+}
+
+type codeBuddyAttemptCacheStub struct {
+	*grokTokenCacheForProviderTest
+	mu       sync.Mutex
+	attempts map[string]int64
+}
+
+func (c *codeBuddyAttemptCacheStub) AcquireCodeBuddyRefreshAttempt(_ context.Context, cacheKey string, ttl time.Duration) (bool, int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.attempts == nil {
+		c.attempts = make(map[string]int64)
+	}
+	nowMs := time.Now().UnixMilli()
+	if prev, ok := c.attempts[cacheKey]; ok && time.Since(time.UnixMilli(prev)) < ttl {
+		return false, prev, nil
+	}
+	c.attempts[cacheKey] = nowMs
+	return true, 0, nil
+}
+
+func (c *codeBuddyAttemptCacheStub) RecordCodeBuddyRefreshAttempt(_ context.Context, cacheKey string, _ time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.attempts == nil {
+		c.attempts = make(map[string]int64)
+	}
+	c.attempts[cacheKey] = time.Now().UnixMilli()
+	return nil
+}
+
+func TestCodeBuddyShortCooldownCrossInstanceManualAndBackground(t *testing.T) {
+	t.Run("cross_instance_shared_attempt_cooldown", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+		account.Credentials["access_token"] = "rejected"
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		sharedCache := &codeBuddyAttemptCacheStub{
+			grokTokenCacheForProviderTest: &grokTokenCacheForProviderTest{lockResult: true},
+		}
+
+		execA := &refreshAPIExecutorStub{err: errors.New("temporary failure")}
+		providerA := NewCodeBuddyTokenProvider(repo, sharedCache)
+		providerA.SetRefreshAPI(NewOAuthRefreshAPI(repo, sharedCache), execA)
+
+		execB := &refreshAPIExecutorStub{err: errors.New("temporary failure")}
+		providerB := NewCodeBuddyTokenProvider(repo, sharedCache)
+		providerB.SetRefreshAPI(NewOAuthRefreshAPI(repo, sharedCache), execB)
+
+		_, err := providerA.ForceRefreshAccessToken(context.Background(), account, "rejected", "checkin_401")
+		require.Error(t, err)
+		require.Equal(t, 1, execA.refreshCalls)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
+
+		_, err = providerB.ForceRefreshAccessToken(context.Background(), account, "rejected", "quota_401")
+		require.ErrorIs(t, err, errCodeBuddyRefreshCooldown)
+		require.Zero(t, execB.refreshCalls)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
+	})
+
+	t.Run("manual_refresh_bypasses_cooldown_and_sets_cooldown_for_auto", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["access_token"] = "old-token"
+		account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+		account.Credentials["_token_version"] = time.Now().UnixMilli()
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		rotated := shallowCopyMap(account.Credentials)
+		rotated["access_token"] = "manual-new-token"
+		executor := &refreshAPIExecutorStub{credentials: rotated}
+		api := NewOAuthRefreshAPI(repo, nil)
+		provider := NewCodeBuddyTokenProvider(repo, nil)
+		provider.SetRefreshAPI(api, executor)
+		admin := &adminServiceImpl{accountRepo: repo, codeBuddyTokenProvider: provider}
+
+		updated, err := admin.RefreshCodeBuddyAccount(context.Background(), account)
+		require.NoError(t, err)
+		require.Equal(t, "manual-new-token", updated.GetCodeBuddyAccessToken())
+		require.Equal(t, 1, executor.refreshCalls)
+
+		// Immediate automatic force refresh for the newly minted token must be suppressed by 30s cooldown.
+		token, err := provider.ForceRefreshAccessToken(context.Background(), updated, "manual-new-token", "models_config_401")
+		require.ErrorIs(t, err, errCodeBuddyRefreshCooldown)
+		require.Empty(t, token)
+		require.Equal(t, 1, executor.refreshCalls)
+		require.Zero(t, repo.setTempUnschedCalls)
+	})
+
+	t.Run("background_refresh_skips_active_cooldown_and_stops_retry_within_30s", func(t *testing.T) {
+		account := codeBuddyTokenAccountForTest()
+		account.Credentials["expires_at"] = time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+		account.Credentials["_token_version"] = time.Now().UnixMilli()
+		repo := &codeBuddyFailureRepo{}
+		repo.accountsByID = map[int64]*Account{account.ID: account}
+		cfg := &config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 3}}
+		svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil)
+		svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, nil))
+
+		refresher := &tokenRefresherStub{err: errors.New("temporary failure")}
+		err := svc.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
+		require.ErrorIs(t, err, errRefreshSkipped)
+		require.Zero(t, refresher.calls)
+		require.Zero(t, repo.setTempUnschedCalls)
+
+		// Clear _token_version so attempt 1 executes, fails transiently, and attempt 2 stops cleanly on 30s attempt-cooldown.
+		delete(account.Credentials, "_token_version")
+		err = svc.refreshWithRetry(context.Background(), account, refresher, refresher, time.Hour)
+		require.Error(t, err)
+		require.Equal(t, 1, refresher.calls)
+		require.Equal(t, 1, repo.setTempUnschedCalls)
+	})
+}
+
+func TestCodeBuddyRefreshDiagnosticsSanitized(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	const (
+		oldAccess  = "old-secret-access-token-999"
+		oldRefresh = "old-secret-refresh-token-999"
+		newAccess  = "new-secret-access-token-888"
+		newRefresh = "new-secret-refresh-token-888"
+		errSecret  = "leaked-upstream-token-777"
+	)
+
+	account := codeBuddyTokenAccountForTest()
+	account.ID = 7001
+	account.Credentials["access_token"] = oldAccess
+	account.Credentials["refresh_token"] = oldRefresh
+	account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+	account.Credentials["_token_version"] = time.Now().Add(-60 * time.Second).UnixMilli()
+
+	repo := &codeBuddyFailureRepo{}
+	repo.accountsByID = map[int64]*Account{account.ID: account}
+
+	rotated := shallowCopyMap(account.Credentials)
+	rotated["access_token"] = newAccess
+	rotated["refresh_token"] = newRefresh
+
+	api := NewOAuthRefreshAPI(repo, nil)
+	provider := NewCodeBuddyTokenProvider(repo, nil)
+	provider.SetRefreshAPI(api, &refreshAPIExecutorStub{credentials: rotated})
+
+	token, err := provider.ForceRefreshAccessToken(context.Background(), account, oldAccess, "quota_401")
+	require.NoError(t, err)
+	require.Equal(t, newAccess, token)
+
+	// Trigger success-cooldown immediately.
+	_, err = provider.ForceRefreshAccessToken(context.Background(), repo.accountsByID[account.ID], newAccess, "checkin_401")
+	require.ErrorIs(t, err, errCodeBuddyRefreshCooldown)
+
+	// Trigger a failure whose error text includes a secret, followed by attempt-cooldown.
+	account2 := codeBuddyTokenAccountForTest()
+	account2.ID = 7002
+	account2.Credentials["access_token"] = oldAccess
+	account2.Credentials["refresh_token"] = oldRefresh
+	account2.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+	repo.accountsByID[account2.ID] = account2
+	provider2 := NewCodeBuddyTokenProvider(repo, nil)
+	provider2.SetRefreshAPI(api, &refreshAPIExecutorStub{err: errors.New("upstream failed: " + errSecret)})
+
+	_, err = provider2.ForceRefreshAccessToken(context.Background(), account2, oldAccess, "models_config_401")
+	require.Error(t, err)
+	_, err = provider2.ForceRefreshAccessToken(context.Background(), account2, oldAccess, "models_config_401")
+	require.ErrorIs(t, err, errCodeBuddyRefreshCooldown)
+
+	rawLogs := buf.String()
+	for _, secret := range []string{oldAccess, oldRefresh, newAccess, newRefresh, errSecret} {
+		require.NotContains(t, rawLogs, secret, "refresh diagnostic logs must never leak credentials")
+	}
+
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		if rec["msg"] == "codebuddy_oauth_refresh" {
+			records = append(records, rec)
+		}
+	}
+	require.Len(t, records, 4)
+
+	require.Equal(t, "quota_401", records[0]["trigger"])
+	require.Equal(t, "refreshed", records[0]["outcome"])
+	require.Equal(t, true, records[0]["access_token_rotated"])
+	require.Equal(t, true, records[0]["refresh_token_rotated"])
+	require.GreaterOrEqual(t, records[0]["since_last_refresh_ms"].(float64), float64(50000))
+
+	require.Equal(t, "checkin_401", records[1]["trigger"])
+	require.Equal(t, "skipped_success_cooldown", records[1]["outcome"])
+	require.Greater(t, records[1]["cooldown_remaining_ms"].(float64), float64(0))
+
+	require.Equal(t, "models_config_401", records[2]["trigger"])
+	require.Equal(t, "failed", records[2]["outcome"])
+	require.Equal(t, "refresh_error", records[2]["error_reason"])
+
+	require.Equal(t, "models_config_401", records[3]["trigger"])
+	require.Equal(t, "skipped_attempt_cooldown", records[3]["outcome"])
+	require.Greater(t, records[3]["cooldown_remaining_ms"].(float64), float64(0))
 }
 
 func TestCodeBuddyReauthBlocksAutomaticRenewal(t *testing.T) {

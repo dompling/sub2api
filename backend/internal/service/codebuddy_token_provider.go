@@ -99,7 +99,11 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 	if needsRefresh && p.refreshAPI != nil && p.executor != nil {
 		refreshCtx, cancel := context.WithTimeout(ctx, codeBuddyRequestRefreshTimeout)
 		defer cancel()
-		result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(refreshCtx), account, p.executor, codeBuddyTokenCacheSkew)
+		trigger := "request_expiry"
+		if forceRefresh {
+			trigger = "request_force_mark"
+		}
+		result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshTrigger(withOAuthRefreshRequestPath(refreshCtx), trigger), account, p.executor, codeBuddyTokenCacheSkew)
 		if err != nil {
 			// A canceled request or an account changed by another actor is not
 			// evidence that this credential is unhealthy. An independent refresh
@@ -110,11 +114,22 @@ func (p *CodeBuddyTokenProvider) GetAccessToken(ctx context.Context, account *Ac
 			if errors.Is(err, errOAuthRefreshAccountStateChanged) {
 				return "", errOAuthRefreshAccountStateChanged
 			}
-			if result != nil && result.Account != nil {
-				p.markTempUnschedulable(result.Account, err)
-			}
-			if p.refreshPolicy.OnRefreshError == ProviderRefreshErrorReturn {
-				return "", codeBuddyRequestRefreshError{cause: err}
+			if errors.Is(err, errCodeBuddyRefreshCooldown) {
+				if !forceRefresh && expiresAt != nil && time.Now().Before(*expiresAt) {
+					if result != nil && result.Account != nil {
+						account = result.Account
+						expiresAt = account.GetCredentialAsTime("expires_at")
+					}
+				} else {
+					return "", err
+				}
+			} else {
+				if result != nil && result.Account != nil {
+					p.markTempUnschedulable(result.Account, err)
+				}
+				if p.refreshPolicy.OnRefreshError == ProviderRefreshErrorReturn {
+					return "", codeBuddyRequestRefreshError{cause: err}
+				}
 			}
 		} else if result != nil && result.LockHeld {
 			if forceRefresh || expiresAt == nil || !time.Now().Before(*expiresAt) {
@@ -191,13 +206,20 @@ func (p *CodeBuddyTokenProvider) ForceRefreshAccessToken(ctx context.Context, ac
 		OAuthRefreshExecutor:   p.executor,
 		invalidatedAccessToken: strings.TrimSpace(failedAccessToken),
 	}
-	result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(refreshCtx), account, executor, codeBuddyTokenCacheSkew)
+	trigger := strings.TrimSpace(reason)
+	if trigger == "" {
+		trigger = "force_refresh"
+	}
+	result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshTrigger(withOAuthRefreshRequestPath(refreshCtx), trigger), account, executor, codeBuddyTokenCacheSkew)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
 		if errors.Is(err, errOAuthRefreshAccountStateChanged) {
 			return "", errOAuthRefreshAccountStateChanged
+		}
+		if errors.Is(err, errCodeBuddyRefreshCooldown) {
+			return "", err
 		}
 		if result != nil && result.Account != nil {
 			p.markRefreshFailure(result.Account, err, reason)

@@ -11,6 +11,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
+// ConfigHTTPStatusError represents a non-2xx HTTP status from /v3/config.
+type ConfigHTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *ConfigHTTPStatusError) Error() string {
+	return fmt.Sprintf("codebuddy config returned HTTP %d: %s", e.StatusCode, e.Body)
+}
+
 // ConfigEnvelope 是 /v3/config 等接口的统一响应信封。
 type ConfigEnvelope struct {
 	Code int             `json:"code"`
@@ -67,7 +77,10 @@ func FetchEnabledModelsFromBaseURL(ctx context.Context, baseURL, accessToken, us
 		return nil, fmt.Errorf("read config response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("codebuddy config returned HTTP %d: %s", resp.StatusCode, logredact.RedactText(string(body), "accessToken", "refreshToken"))
+		return nil, &ConfigHTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Body:       logredact.RedactText(string(body), "accessToken", "refreshToken"),
+		}
 	}
 
 	var env ConfigEnvelope

@@ -205,11 +205,7 @@ func (s *adminServiceImpl) fetchCodeBuddyCandidates(ctx context.Context, account
 		if !acc.IsCodeBuddyOAuth() || s.codeBuddyTokenProvider == nil {
 			continue
 		}
-		accessToken, err := s.codeBuddyTokenProvider.GetAccessToken(ctx, acc)
-		if err != nil || strings.TrimSpace(accessToken) == "" {
-			continue
-		}
-		live, err := codebuddy.FetchEnabledModelsFromBaseURL(ctx, acc.GetCodeBuddyBaseURL(), accessToken, acc.GetCredential("uid"), upstreamModelsProxyURL(acc))
+		live, _, err := fetchCodeBuddyEnabledModelsWithRefresh(ctx, s.codeBuddyTokenProvider, acc, "", upstreamModelsProxyURL(acc), "group_candidates_config_401")
 		if err != nil {
 			slog.Warn("admin_models_list_candidates.codebuddy_fetch_failed",
 				"account_id", acc.ID,
@@ -226,6 +222,14 @@ func (s *adminServiceImpl) fetchCodeBuddyCandidates(ctx context.Context, account
 		}
 	}
 	return dedupeAndSortModelIDs(models)
+}
+
+func (s *adminServiceImpl) FetchCodeBuddyAvailableModels(ctx context.Context, account *Account) ([]codebuddy.ModelInfo, error) {
+	if s == nil || account == nil {
+		return nil, errors.New("account is nil")
+	}
+	models, _, err := fetchCodeBuddyEnabledModelsWithRefresh(ctx, s.codeBuddyTokenProvider, account, "", upstreamModelsProxyURL(account), "admin_models_config_401")
+	return models, err
 }
 
 func (s *adminServiceImpl) ListCompositeRoutes(ctx context.Context, groupID int64) ([]CompositeModelRoute, error) {

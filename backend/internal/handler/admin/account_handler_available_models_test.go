@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -801,4 +803,85 @@ func TestAccountHandlerGetAvailableModels_TypeSafe(t *testing.T) {
 			require.Equal(t, tc.want, ids)
 		})
 	}
+}
+
+type codeBuddyAvailableModelsAdminService struct {
+	*availableModelsAdminService
+	fetchFn func(context.Context, *service.Account) ([]codebuddy.ModelInfo, error)
+	calls   int
+}
+
+func (s *codeBuddyAvailableModelsAdminService) FetchCodeBuddyAvailableModels(ctx context.Context, account *service.Account) ([]codebuddy.ModelInfo, error) {
+	s.calls++
+	return s.fetchFn(ctx, account)
+}
+
+func TestAccountHandlerGetAvailableModels_CodeBuddyUsesUnifiedFetcherWithFallback(t *testing.T) {
+	t.Run("uses_unified_fetcher_live_models", func(t *testing.T) {
+		svc := &codeBuddyAvailableModelsAdminService{
+			availableModelsAdminService: &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID:       88,
+					Name:     "cb-oauth",
+					Platform: service.PlatformCodeBuddy,
+					Type:     service.AccountTypeOAuth,
+					Status:   service.StatusActive,
+					Credentials: map[string]any{
+						"models": []any{"fallback-model"},
+					},
+				},
+			},
+			fetchFn: func(_ context.Context, _ *service.Account) ([]codebuddy.ModelInfo, error) {
+				return []codebuddy.ModelInfo{{ID: "live-model", Name: "live-model", DisplayName: "Live Model"}}, nil
+			},
+		}
+		router := setupAvailableModelsRouter(svc)
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/88/models", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, svc.calls)
+
+		var resp struct {
+			Data []codebuddy.ModelInfo `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Data, 1)
+		require.Equal(t, "live-model", resp.Data[0].ID)
+	})
+
+	t.Run("falls_back_to_synced_models_when_fetcher_fails", func(t *testing.T) {
+		svc := &codeBuddyAvailableModelsAdminService{
+			availableModelsAdminService: &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID:       89,
+					Name:     "cb-oauth-fallback",
+					Platform: service.PlatformCodeBuddy,
+					Type:     service.AccountTypeOAuth,
+					Status:   service.StatusActive,
+					Credentials: map[string]any{
+						"models": []any{"synced-model"},
+					},
+				},
+			},
+			fetchFn: func(_ context.Context, _ *service.Account) ([]codebuddy.ModelInfo, error) {
+				return nil, errors.New("config failed after retry")
+			},
+		}
+		router := setupAvailableModelsRouter(svc)
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/89/models", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, svc.calls)
+
+		var resp struct {
+			Data []codebuddy.ModelInfo `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Data, 1)
+		require.Equal(t, "synced-model", resp.Data[0].ID)
+	})
 }

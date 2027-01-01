@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/codebuddy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -255,4 +256,76 @@ func TestAdminService_CodeBuddyCandidatesWithoutProviderStillReturnMappings(t *t
 
 	require.NoError(t, err)
 	require.Contains(t, candidates, "mapping-key")
+}
+
+func TestAdminService_CodeBuddyModelsListCandidatesRefreshOn401Once(t *testing.T) {
+	logger.Init(logger.InitOptions{Level: "error"})
+
+	for _, secondStatus := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(secondStatus), func(t *testing.T) {
+			var authHeaders []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+				if secondStatus == http.StatusForbidden {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if len(authHeaders) == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if secondStatus == http.StatusUnauthorized {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"models":[{"id":"glm-7.0","name":"GLM-7"}]}}`))
+			}))
+			defer upstream.Close()
+
+			account := codeBuddyTokenAccountForTest()
+			account.ID = 9101
+			account.Credentials["access_token"] = "old-candidate-token"
+			account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+			account.Credentials["base_url"] = upstream.URL
+			account.Credentials["model_mapping"] = map[string]any{"fallback-model": "fallback-model"}
+
+			failureRepo := &codeBuddyFailureRepo{}
+			failureRepo.accountsByID = map[int64]*Account{account.ID: account}
+			rotated := shallowCopyMap(account.Credentials)
+			rotated["access_token"] = "new-candidate-token"
+			executor := &refreshAPIExecutorStub{credentials: rotated}
+
+			provider := NewCodeBuddyTokenProvider(failureRepo, nil)
+			provider.SetRefreshAPI(NewOAuthRefreshAPI(failureRepo, nil), executor)
+
+			svc := &adminServiceImpl{
+				accountRepo: &codeBuddyCandidatesAccountRepo{accounts: []Account{*account}},
+				groupRepo: &groupRepoStubForAdmin{
+					getByIDByID: map[int64]*Group{
+						8: {ID: 8, Platform: PlatformCodeBuddy},
+					},
+				},
+			}
+			svc.SetCodeBuddyTokenProvider(provider)
+
+			candidates, err := svc.GetGroupModelsListCandidates(context.Background(), 8, PlatformCodeBuddy)
+			require.NoError(t, err)
+			require.Contains(t, candidates, "fallback-model")
+
+			switch secondStatus {
+			case http.StatusOK:
+				require.Contains(t, candidates, "glm-7.0")
+				require.Equal(t, 1, executor.refreshCalls)
+				require.Equal(t, []string{"Bearer old-candidate-token", "Bearer new-candidate-token"}, authHeaders)
+			case http.StatusUnauthorized:
+				require.NotContains(t, candidates, "glm-7.0")
+				require.Equal(t, 1, executor.refreshCalls)
+				require.Equal(t, []string{"Bearer old-candidate-token", "Bearer new-candidate-token"}, authHeaders)
+			case http.StatusForbidden:
+				require.NotContains(t, candidates, "glm-7.0")
+				require.Zero(t, executor.refreshCalls)
+				require.Equal(t, []string{"Bearer old-candidate-token"}, authHeaders)
+			}
+		})
+	}
 }

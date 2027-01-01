@@ -137,10 +137,11 @@ func snapshotOAuthRefreshAccount(account *Account) *Account {
 // OAuthRefreshAPI 统一的 OAuth Token 刷新入口
 // 封装分布式锁、进程内互斥锁、DB 重读、已刷新检查、竞争恢复等通用逻辑
 type OAuthRefreshAPI struct {
-	accountRepo AccountRepository
-	tokenCache  GeminiTokenCache // 可选，nil = 无分布式锁
-	lockTTL     time.Duration
-	localLocks  sync.Map // key: cacheKey string -> value: *contextMutex
+	accountRepo              AccountRepository
+	tokenCache               GeminiTokenCache // 可选，nil = 无分布式锁
+	lockTTL                  time.Duration
+	localLocks               sync.Map // key: cacheKey string -> value: *contextMutex
+	codeBuddyRefreshAttempts sync.Map // key: cacheKey string -> value: time.Time
 }
 
 // NewOAuthRefreshAPI 创建统一刷新 API
@@ -194,6 +195,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	}
 	requestPath := isOAuthRefreshRequestPath(ctx)
 	_, manualCodeBuddy := executor.(manualCodeBuddyRenewal)
+	trigger := oauthRefreshTrigger(ctx, manualCodeBuddy)
 	cacheKey := executor.CacheKey(account)
 
 	// 0. 获取进程内互斥锁（防止同一进程内的并发刷新竞争）
@@ -215,6 +217,14 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			)
 		} else if !acquired {
 			// 锁被其他 worker 持有
+			if account.IsCodeBuddyOAuth() {
+				version, sinceRefresh, hasVersion := codeBuddySinceTokenVersion(account, time.Now())
+				sinceRefreshMs := int64(-1)
+				if hasVersion {
+					sinceRefreshMs = sinceRefresh.Milliseconds()
+				}
+				logCodeBuddyRefreshDiagnostic(slog.LevelInfo, account.ID, trigger, "lock_held", sinceRefreshMs, -1, 0, false, false, version, version, 0, "")
+			}
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			defer api.releaseRefreshLock(ctx, cacheKey)
@@ -256,6 +266,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		return &OAuthRefreshResult{Account: freshAccount}, nil
 	}
 	if !manualCodeBuddy && codeBuddyReauthCooling(freshAccount) {
+		version, sinceRefresh, hasVersion := codeBuddySinceTokenVersion(freshAccount, time.Now())
+		sinceRefreshMs := int64(-1)
+		if hasVersion {
+			sinceRefreshMs = sinceRefresh.Milliseconds()
+		}
+		logCodeBuddyRefreshDiagnostic(slog.LevelInfo, freshAccount.ID, trigger, "skipped_reauth_cooldown", sinceRefreshMs, -1, 0, false, false, version, version, 0, "")
 		if requestPath {
 			return nil, errOAuthRefreshAccountStateChanged
 		}
@@ -278,6 +294,18 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 
 	// 3. 二次检查是否仍需刷新（另一条路径可能已刷新）
 	if !executor.NeedsRefresh(freshAccount, refreshWindow) {
+		if freshAccount.IsCodeBuddyOAuth() {
+			version, sinceRefresh, hasVersion := codeBuddySinceTokenVersion(freshAccount, time.Now())
+			sinceRefreshMs := int64(-1)
+			if hasVersion {
+				sinceRefreshMs = sinceRefresh.Milliseconds()
+			}
+			accessRotated := false
+			if forceExec, ok := executor.(codeBuddyForceRefreshExecutor); ok && forceExec.invalidatedAccessToken != "" {
+				accessRotated = freshAccount.GetCodeBuddyAccessToken() != forceExec.invalidatedAccessToken
+			}
+			logCodeBuddyRefreshDiagnostic(slog.LevelInfo, freshAccount.ID, trigger, "skipped_not_needed", sinceRefreshMs, -1, 0, accessRotated, false, version, version, 0, "")
+		}
 		return &OAuthRefreshResult{
 			Account: freshAccount,
 		}, nil
@@ -287,7 +315,16 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if err := checkCodeBuddyRotationRepository(api.accountRepo, freshAccount); err != nil {
 		return nil, err
 	}
+	if cooldownErr := api.checkCodeBuddyShortCooldown(ctx, freshAccount, cacheKey, trigger, manualCodeBuddy); cooldownErr != nil {
+		return &OAuthRefreshResult{Account: freshAccount}, cooldownErr
+	}
 	attemptedAccount := snapshotOAuthRefreshAccount(freshAccount)
+	refreshStart := time.Now()
+	tokenVersionBefore, sinceRefreshBefore, hasVersionBefore := codeBuddySinceTokenVersion(attemptedAccount, refreshStart)
+	sinceRefreshMsBefore := int64(-1)
+	if hasVersionBefore {
+		sinceRefreshMsBefore = sinceRefreshBefore.Milliseconds()
+	}
 	newCredentials, refreshErr := executor.Refresh(ctx, freshAccount)
 	if refreshErr == nil && requiresRotationPersistence(attemptedAccount, newCredentials) {
 		// The upstream rotation is irreversible. Cancellation of optional
@@ -301,10 +338,23 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			}
 		}
 		if persistErr != nil {
+			if attemptedAccount.IsCodeBuddyOAuth() {
+				logCodeBuddyRefreshDiagnostic(slog.LevelWarn, attemptedAccount.ID, trigger, "failed_persist", sinceRefreshMsBefore, -1, 0, false, false, tokenVersionBefore, tokenVersionBefore, time.Since(refreshStart).Milliseconds(), codeBuddyDiagnosticErrorReason(persistErr))
+			}
 			return nil, persistErr
 		}
 		if requestPath && attemptedAccount.IsCodeBuddyOAuth() && (!durableAccount.IsCodeBuddyOAuth() || (!manualCodeBuddy && !oauthRefreshAccountAllowed(ctx, durableAccount))) {
+			logCodeBuddyRefreshDiagnostic(slog.LevelWarn, attemptedAccount.ID, trigger, "failed_state_changed", sinceRefreshMsBefore, -1, 0, false, false, tokenVersionBefore, durableAccount.GetCredentialAsInt64("_token_version"), time.Since(refreshStart).Milliseconds(), "account_state_changed")
 			return nil, errOAuthRefreshAccountStateChanged
+		}
+		if attemptedAccount.IsCodeBuddyOAuth() {
+			outcome := "cas_skipped_already_rotated"
+			if applied {
+				outcome = "refreshed"
+			}
+			accessRotated := durableAccount.GetCodeBuddyAccessToken() != attemptedAccount.GetCodeBuddyAccessToken()
+			refreshRotated := durableAccount.GetCodeBuddyRefreshToken() != attemptedAccount.GetCodeBuddyRefreshToken()
+			logCodeBuddyRefreshDiagnostic(slog.LevelInfo, attemptedAccount.ID, trigger, outcome, sinceRefreshMsBefore, -1, 0, accessRotated, refreshRotated, tokenVersionBefore, durableAccount.GetCredentialAsInt64("_token_version"), time.Since(refreshStart).Milliseconds(), "")
 		}
 		result := &OAuthRefreshResult{Refreshed: applied, Account: durableAccount}
 		if applied {
@@ -318,14 +368,21 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// A provider implementation may ignore cancellation and return late
 		// credentials. Never persist them after the attempt/cycle boundary.
+		if attemptedAccount.IsCodeBuddyOAuth() {
+			logCodeBuddyRefreshDiagnostic(slog.LevelWarn, attemptedAccount.ID, trigger, "failed", sinceRefreshMsBefore, -1, 0, false, false, tokenVersionBefore, tokenVersionBefore, time.Since(refreshStart).Milliseconds(), codeBuddyDiagnosticErrorReason(ctxErr))
+		}
 		return nil, ctxErr
 	}
 	if refreshErr != nil {
 		if requestPath && attemptedAccount.IsCodeBuddyOAuth() {
 			current, readErr := api.accountRepo.GetByID(ctx, attemptedAccount.ID)
 			if readErr != nil || current == nil || current.ID != attemptedAccount.ID || !current.IsCodeBuddyOAuth() || (!manualCodeBuddy && !oauthRefreshAccountAllowed(ctx, current)) || !reflect.DeepEqual(current.Credentials, attemptedAccount.Credentials) || !reflect.DeepEqual(current.ProxyID, attemptedAccount.ProxyID) {
+				logCodeBuddyRefreshDiagnostic(slog.LevelWarn, attemptedAccount.ID, trigger, "failed_state_changed", sinceRefreshMsBefore, -1, 0, false, false, tokenVersionBefore, tokenVersionBefore, time.Since(refreshStart).Milliseconds(), "account_state_changed")
 				return nil, errOAuthRefreshAccountStateChanged
 			}
+		}
+		if attemptedAccount.IsCodeBuddyOAuth() {
+			logCodeBuddyRefreshDiagnostic(slog.LevelWarn, attemptedAccount.ID, trigger, "failed", sinceRefreshMsBefore, -1, 0, false, false, tokenVersionBefore, tokenVersionBefore, time.Since(refreshStart).Milliseconds(), codeBuddyDiagnosticErrorReason(refreshErr))
 		}
 		// 竞争恢复：invalid_grant 可能是另一个 worker 已消费了旧 refresh_token
 		// 重新读取 DB，如果 refresh_token 已更新则说明是竞争，返回成功
@@ -604,7 +661,8 @@ func (s *adminServiceImpl) RefreshCodeBuddyAccount(ctx context.Context, account 
 	if !ok || provider == nil || provider.refreshAPI == nil || provider.executor == nil {
 		return nil, errors.New("CodeBuddy refresh service unavailable")
 	}
-	result, err := provider.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(ctx), account, manualCodeBuddyRenewal{provider.executor, snapshotOAuthRefreshAccount(account)}, 0)
+	refreshCtx := withOAuthRefreshTrigger(withOAuthRefreshRequestPath(ctx), "admin_manual")
+	result, err := provider.refreshAPI.RefreshIfNeeded(refreshCtx, account, manualCodeBuddyRenewal{provider.executor, snapshotOAuthRefreshAccount(account)}, 0)
 	if err != nil {
 		return nil, err
 	}

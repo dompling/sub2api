@@ -1455,8 +1455,7 @@ func (s *AccountTestService) fetchAntigravityOAuthUpstreamModels(ctx context.Con
 }
 
 // fetchCodeBuddyUpstreamModels 通过 /v3/config 实时拉取 CodeBuddy 账号可用的真实模型列表。
-// 复用 codebuddy.FetchEnabledModels（与 OAuth 登录时同步模型列表相同的代码路径），
-// 使用 token provider 获取有效的 access_token，确保过期自动刷新。
+// 复用统一配置拉取入口：使用 token provider 获取有效 access_token，遇到 HTTP 401 走统一强刷并最多重试一次。
 func (s *AccountTestService) fetchCodeBuddyUpstreamModels(ctx context.Context, account *Account) ([]string, error) {
 	if s.codeBuddyTokenProvider == nil {
 		return nil, newUpstreamModelSyncConfigError("CodeBuddy token provider is not configured", nil)
@@ -1471,10 +1470,8 @@ func (s *AccountTestService) fetchCodeBuddyUpstreamModels(ctx context.Context, a
 		return nil, newUpstreamModelSyncConfigError("No CodeBuddy access token is available", nil)
 	}
 
-	userID := strings.TrimSpace(account.GetCredential("uid"))
 	proxyURL := upstreamModelsProxyURL(account)
-
-	modelInfos, err := codebuddy.FetchEnabledModels(ctx, accessToken, userID, proxyURL)
+	modelInfos, _, err := fetchCodeBuddyEnabledModelsWithRefresh(ctx, s.codeBuddyTokenProvider, account, accessToken, proxyURL, "models_config_401")
 	if err != nil {
 		return nil, newUpstreamModelSyncUpstreamError("Failed to fetch CodeBuddy available models", err)
 	}
@@ -1490,6 +1487,16 @@ func (s *AccountTestService) fetchCodeBuddyUpstreamModels(ctx context.Context, a
 		}
 	}
 	return dedupeAndSortModelIDs(models), nil
+}
+
+// FetchCodeBuddyAvailableModels fetches live /v3/config models for an admin CodeBuddy account,
+// refreshing through CodeBuddyTokenProvider when needed or on HTTP 401 (retrying at most once).
+func (s *AccountTestService) FetchCodeBuddyAvailableModels(ctx context.Context, account *Account) ([]codebuddy.ModelInfo, error) {
+	if s == nil || account == nil {
+		return nil, errors.New("account is nil")
+	}
+	models, _, err := fetchCodeBuddyEnabledModelsWithRefresh(ctx, s.codeBuddyTokenProvider, account, "", upstreamModelsProxyURL(account), "admin_models_config_401")
+	return models, err
 }
 
 func (s *AccountTestService) doUpstreamModelsRequest(req *http.Request, proxyURL string, account *Account) (*http.Response, error) {

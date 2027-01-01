@@ -180,8 +180,12 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 			)
 			upstreamBody = sanitized
 		}
-		if limited, ok := s.applyCodeBuddyMaxTokensLimit(ctx, upstreamBody, account, token); ok {
+		limited, ok, effectiveToken := s.applyCodeBuddyMaxTokensLimitWithToken(ctx, upstreamBody, account, token)
+		if ok {
 			upstreamBody = limited
+		}
+		if effectiveToken != "" {
+			token = effectiveToken
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -383,15 +387,22 @@ type codeBuddyMetaCacheEntry struct {
 // /v3/config 声明的 maxOutputTokens 上限。
 // 返回 (修改后的 body, 是否发生截断)。
 func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimit(ctx context.Context, body []byte, account *Account, accessToken string) ([]byte, bool) {
+	limited, changed, _ := s.applyCodeBuddyMaxTokensLimitWithToken(ctx, body, account, accessToken)
+	return limited, changed
+}
+
+// applyCodeBuddyMaxTokensLimitWithToken 在 applyCodeBuddyMaxTokensLimit 基础上返回有效 accessToken
+// （若配置请求 401 触发统一换票则返回新票，供后续对话请求继续使用）。
+func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimitWithToken(ctx context.Context, body []byte, account *Account, accessToken string) ([]byte, bool, string) {
 	requested := gjson.GetBytes(body, "max_tokens")
 	completionRequested := gjson.GetBytes(body, "max_completion_tokens")
 	if requested.Type != gjson.Number && completionRequested.Type != gjson.Number {
-		return body, false
+		return body, false, accessToken
 	}
 
-	metas := s.getCodeBuddyModelMeta(ctx, account, accessToken)
+	metas, effectiveToken := s.getCodeBuddyModelMetaWithToken(ctx, account, accessToken)
 	if len(metas) == 0 {
-		return body, false
+		return body, false, effectiveToken
 	}
 
 	model := gjson.GetBytes(body, "model").String()
@@ -404,44 +415,51 @@ func (s *OpenAIGatewayService) applyCodeBuddyMaxTokensLimit(ctx context.Context,
 					zap.Int("limit", m.MaxOutputTokens),
 				)
 			}
-			return limited, changed
+			return limited, changed, effectiveToken
 		}
 	}
-	return body, false
+	return body, false, effectiveToken
 }
 
 // getCodeBuddyModelMeta 返回账号的 CodeBuddy 模型元数据。
 // 优先使用 OAuth 同步持久化的 credentials；缺失时使用已获取的有效 token 拉取。
 // 成功缓存 10 分钟，配置请求失败短暂缓存，避免每条消息重复打向上游。
 func (s *OpenAIGatewayService) getCodeBuddyModelMeta(ctx context.Context, account *Account, accessToken string) []codebuddy.ModelInfo {
+	metas, _ := s.getCodeBuddyModelMetaWithToken(ctx, account, accessToken)
+	return metas
+}
+
+func (s *OpenAIGatewayService) getCodeBuddyModelMetaWithToken(ctx context.Context, account *Account, accessToken string) ([]codebuddy.ModelInfo, string) {
 	if ctx.Err() != nil {
-		return nil
+		return nil, accessToken
 	}
 	if metas := parseCodeBuddyModelMeta(account); len(metas) > 0 {
-		return metas
+		return metas, accessToken
 	}
 	if cached, ok := codeBuddyMetaCache.Load(account.ID); ok {
 		if c, ok := cached.(codeBuddyMetaCacheEntry); ok && time.Now().Before(c.exp) {
-			return c.metas
+			return c.metas, accessToken
 		}
 	}
 	if strings.TrimSpace(accessToken) == "" {
-		return nil
+		return nil, accessToken
 	}
-	uid := account.GetCredential("uid")
 	proxyURL := ""
 	if account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	metas, err := codebuddy.FetchEnabledModelsFromBaseURL(ctx, account.GetCodeBuddyBaseURL(), accessToken, uid, proxyURL)
+	metas, effectiveToken, err := fetchCodeBuddyEnabledModelsWithRefresh(ctx, s.codeBuddyTokenProvider, account, accessToken, proxyURL, "chat_config_401")
+	if effectiveToken == "" {
+		effectiveToken = accessToken
+	}
 	if err != nil || len(metas) == 0 {
 		if ctx.Err() == nil {
 			codeBuddyMetaCache.Store(account.ID, codeBuddyMetaCacheEntry{exp: time.Now().Add(30 * time.Second)})
 		}
-		return nil
+		return nil, effectiveToken
 	}
 	codeBuddyMetaCache.Store(account.ID, codeBuddyMetaCacheEntry{metas: metas, exp: time.Now().Add(10 * time.Minute)})
-	return metas
+	return metas, effectiveToken
 }
 
 // parseCodeBuddyModelMeta 从账号 credentials 解析 CodeBuddy 模型元数据（/v3/config 同步）。

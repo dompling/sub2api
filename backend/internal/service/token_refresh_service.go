@@ -893,6 +893,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		var newCredentials map[string]any
 		var err error
 		shortCircuit := false
+		stopRetry := false
 		credentialsPersisted := false
 
 		// 优先使用统一 API（带分布式锁 + DB 重读保护）
@@ -904,12 +905,21 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 					acquireRate:          acquireRate,
 				}
 			}
-			result, refreshErr := s.refreshAPI.RefreshIfNeeded(attemptCtx, account, actualExecutor, refreshWindow)
+			result, refreshErr := s.refreshAPI.RefreshIfNeeded(withOAuthRefreshTrigger(attemptCtx, "background_scheduler"), account, actualExecutor, refreshWindow)
 			if result != nil && result.Account != nil {
 				account = result.Account
 			}
 			if refreshErr != nil {
-				err = refreshErr
+				if errors.Is(refreshErr, errCodeBuddyRefreshCooldown) {
+					if lastErr != nil {
+						stopRetry = true
+					} else {
+						err = s.refreshPolicy.handleAlreadyRefreshed()
+						shortCircuit = true
+					}
+				} else {
+					err = refreshErr
+				}
 			} else if result.LockHeld {
 				// 锁被其他 worker 持有，由调用侧策略决定如何计数
 				err = s.refreshPolicy.handleLockHeld()
@@ -975,6 +985,9 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 			if credentialsPersisted {
 				s.postRefreshStateSyncWithCleanup(ctx, account)
 			}
+		}
+		if stopRetry {
+			break
 		}
 		if shortCircuit {
 			return err
